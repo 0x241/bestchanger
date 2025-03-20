@@ -1,0 +1,38 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+env/
+venv/
+.venv/
+*.db
+*.sqlite3
+*.log
+*.bak
+*.swp
+*.swo
+*.idea/
+*.vscode/
+*.egg-info/
+dist/
+build/
+*.tar.gz
+*.tar.bz2
+*.zip
+*.rar
+
+# IDE
+.vscode/
+.idea/
+
+# Pytest
+.cache/
+nosetests.xml
+coverage.xml
+*.cover
+*.hypothesis/
+
+# Jupyter notebooks
+.ipynb_checkpoints/
+
