@@ -6,6 +6,8 @@ import asyncio
 import dns.asyncresolver
 import sys
 import os
+import geoip2.database
+import requests
 from telegram import Bot
 from urllib.parse import urlparse
 from db_queries import (
@@ -31,20 +33,38 @@ def clean_domain(url):
     parsed_url = urlparse(url)
     return parsed_url.netloc
 
+def download_geolite2_asn():
+    url = os.getenv("MAXMIND_DB")
+    save_path = "./GeoLite2-ASN.mmdb"
+
+    if os.path.exists(save_path):
+        os.remove(save_path)
+
+    try:
+        response = requests.get(url)
+        response.raise_for_status()
+        with open(save_path, 'wb') as f:
+            f.write(response.content)
+        print(f"Файл успешно загружен как {save_path}")
+    except Exception as e:
+        print(f"Ошибка при скачивании: {e}")
+
 async def get_asn(ip_addresses):
     asns = set()
     try:
-        async with httpx.AsyncClient() as client:
-            tasks = [client.get(f"https://ipinfo.io/{ip}/json") for ip in ip_addresses]
-            responses = await asyncio.gather(*tasks)
-            for response in responses:
-                if response.status_code == 200:
-                    data = response.json()
-                    org = data.get("org")
-                    if org:
-                        asns.add(org)
+        # Открываем базу данных GeoIP2 ASN
+        with geoip2.database.Reader('GeoLite2-ASN.mmdb') as reader:
+            for ip in ip_addresses:
+                try:
+                    response = reader.asn(ip)
+                    if response.autonomous_system_number:
+                        asns.add(f"AS{response.autonomous_system_number} - {response.autonomous_system_organization}")
+                except geoip2.errors.AddressNotFoundError:
+                    logging.warning(f"ASN не найден для IP: {ip}")
+                except Exception as e:
+                    logging.error(f"Ошибка при получении ASN для {ip}: {e}")
     except Exception as e:
-        logging.error(f"Ошибка при получении ASN для {ip_addresses}: {e}")
+        logging.error(f"Ошибка при открытии базы данных GeoIP2: {e}")
 
     return asns if asns else {"Unknown"}
 
@@ -113,6 +133,9 @@ async def detect_asn_and_dns_records_and_update(exchangers, scan_id, batch_size=
 
 async def main():
     start_time = time.time()
+
+    logging.info("📥 Загружаем или обновляем базу данных GeoLite2-ASN.mmdb...")
+    download_geolite2_asn()  # Всегда перекачиваем свежую версию базы данных
 
     exchangers = get_exchangers()
     logging.info(f"🔹  Всего сайтов для проверки: {len(exchangers)}")

@@ -8,6 +8,7 @@ x-common-config: &common-config
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       CHAT_ID: ${CHAT_ID}
       PROXY: ${PROXY}
+      MAXMIND_DB: ${MAXMIND_DB}
     restart: unless-stopped
     networks:
       - bestchange

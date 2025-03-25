@@ -6,3 +6,4 @@ httpx[http2]
 aiomysql
 dnspython
 python-telegram-bot
+geoip2
