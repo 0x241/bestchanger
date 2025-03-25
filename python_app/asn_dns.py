@@ -23,9 +23,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 # Функция для отправки сообщения в Telegram
-def send_telegram_message(message):
+async def send_telegram_message(message):
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
-    bot.send_message(chat_id=CHAT_ID, text=message)
+    await bot.send_message(chat_id=CHAT_ID, text=message)
 
 def clean_domain(url):
     parsed_url = urlparse(url)
@@ -132,7 +132,7 @@ async def main():
         f"📊 Изменено записей: {total_changed_rows}\n"
         f"⏳ Время выполнения: {int(end_time - start_time)} сек."
     )
-    send_telegram_message(message)
+    await send_telegram_message(message)
 
 if __name__ == '__main__':
     asyncio.run(main())
