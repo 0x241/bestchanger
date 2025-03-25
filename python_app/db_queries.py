@@ -8,6 +8,7 @@ DB_USER = os.getenv("DB_USER")
 DB_PASSWORD = os.getenv("DB_PASSWORD")
 DB_NAME = os.getenv("DB_NAME")
 
+# Функция для подключения к базе
 def get_db_connection():
     try:
         connection = mysql.connector.connect(
@@ -21,6 +22,7 @@ def get_db_connection():
         logger.error(f"Error: {err}")
         raise
 
+# Функция для добавления записи о новом сканировании
 def insert_history(scan_name):
     try:
         with get_db_connection() as conn:
@@ -33,6 +35,7 @@ def insert_history(scan_name):
         print(f"Error: {err}")
         return None
 
+# Функция для обновления истории сканирования
 def update_history(scan_id, changed_rows):
     try:
         with get_db_connection() as conn:
@@ -42,6 +45,7 @@ def update_history(scan_id, changed_rows):
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для получения текущего обменника
 def get_existing_exchanger(id):
     try:
         with get_db_connection() as conn:
@@ -53,6 +57,7 @@ def get_existing_exchanger(id):
         print(f"Error: {err}")
         return None
 
+# Функция для обновления обменника
 def update_exchanger(id, name, url, reserve, active, bestchange_url):
     try:
         with get_db_connection() as conn:
@@ -66,6 +71,7 @@ def update_exchanger(id, name, url, reserve, active, bestchange_url):
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для добавления обменника
 def insert_exchanger(id, name, url, reserve, active, bestchange_url):
     try:
         with get_db_connection() as conn:
@@ -78,6 +84,7 @@ def insert_exchanger(id, name, url, reserve, active, bestchange_url):
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для получения текущего рейтинга у обменника
 def get_existing_rating(exchanger_id):
     try:
         with get_db_connection() as conn:
@@ -93,6 +100,7 @@ def get_existing_rating(exchanger_id):
         print(f"Error: {err}")
         return None
 
+# Функция для обновления рейтинга у обменника
 def update_rating(id, bc_rating, reviews_claim, reviews_closed, reviews_neutral, reviews_positive):
     try:
         with get_db_connection() as conn:
@@ -106,6 +114,7 @@ def update_rating(id, bc_rating, reviews_claim, reviews_closed, reviews_neutral,
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для добавления рейтинга обменника
 def insert_rating(id, bc_rating, reviews_claim, reviews_closed, reviews_neutral, reviews_positive):
     try:
         with get_db_connection() as conn:
@@ -118,6 +127,7 @@ def insert_rating(id, bc_rating, reviews_claim, reviews_closed, reviews_neutral,
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для добавления записи в таблицу с историей изменений
 def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
     try:
         timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -136,6 +146,7 @@ def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для подсчета количества изменений в истории
 def count_history_changes(scan_id):
     try:
         with get_db_connection() as conn:
@@ -147,6 +158,7 @@ def count_history_changes(scan_id):
         print(f"Error: {err}")
         return 0
 
+# Функция для получения всех обменников в базе
 def get_exchangers():
     try:
         with get_db_connection() as conn:
@@ -158,6 +170,7 @@ def get_exchangers():
         print(f"Error: {err}")
         return []
 
+# Функция для получения текущей платформы и waf у обменника
 def get_existing_platform_and_waf(exchanger_id):
     try:
         with get_db_connection() as conn:
@@ -169,6 +182,7 @@ def get_existing_platform_and_waf(exchanger_id):
         print(f"Error: {err}")
         return ("Unknown", "Not used")
 
+# Функция для обновления платформы и waf у обменника
 def update_platform_and_waf(id, platform, waf_status):
     try:
         with get_db_connection() as conn:
@@ -182,6 +196,7 @@ def update_platform_and_waf(id, platform, waf_status):
     except mysql.connector.Error as err:
         print(f"Error: {err}")
 
+# Функция для вставки header'ов полученных при запросе к обменнику
 def update_exchanger_headers(exchanger_id, headers_data):
     """
     Обновляет колонку 'headers' в таблице exchangers для заданного exchanger_id.
@@ -199,3 +214,45 @@ def update_exchanger_headers(exchanger_id, headers_data):
             conn.commit()
     except Exception as e:
         print(f"❌ Ошибка при обновлении заголовков для ID {exchanger_id}: {e}")
+
+# Функция для вставки DNS записей
+def insert_dns_record(exchanger_id, record_type, record_value):
+    try:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO dns_records (exchanger_id, record_type, record_value)
+                VALUES (%s, %s, %s)
+            ''', (exchanger_id, record_type, record_value))
+            conn.commit()
+    except mysql.connector.Error as err:
+        print(f"Error: {err}")
+
+# Функция для получения DNS записей для обменника
+def get_existing_dns_and_asn(exchanger_id):
+    try:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT record_type, record_value
+                FROM dns_records
+                WHERE exchanger_id = %s
+            ''', (exchanger_id,))
+            records = cursor.fetchall()
+        return records if records else []
+    except mysql.connector.Error as err:
+        print(f"Error: {err}")
+        return []
+
+# Функция для вставки ASN записи
+def insert_asn_record(exchanger_id, asn):
+    try:
+        with get_db_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                INSERT INTO dns_records (exchanger_id, record_type, record_value)
+                VALUES (%s, %s, %s)
+            ''', (exchanger_id, "ASN", asn))
+            conn.commit()
+    except mysql.connector.Error as err:
+        print(f"Error: {err}")

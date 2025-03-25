@@ -42,3 +42,12 @@ CREATE TABLE IF NOT EXISTS rating (
     FOREIGN KEY(exchanger_id) REFERENCES exchangers(id)
 );
 
+CREATE TABLE IF NOT EXISTS dns_records (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    exchanger_id INT NOT NULL,
+    record_type VARCHAR(10) NOT NULL,
+    record_value VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (exchanger_id) REFERENCES exchangers(id) ON DELETE CASCADE,
+    UNIQUE (exchanger_id, record_value)
+);

@@ -4,6 +4,7 @@ import os
 import json
 import time
 import concurrent.futures
+from telegram import Bot
 from urllib.parse import urlparse
 from db_queries import (
     insert_history, update_history, get_existing_exchanger, update_exchanger,
@@ -11,8 +12,15 @@ from db_queries import (
     insert_history_add, count_history_changes
 )
 
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 PROXY = os.getenv("PROXY")
 API_URL = os.getenv("API_URL")
+
+# Функция для отправки сообщения в Telegram
+def send_telegram_message(message):
+    bot = Bot(token=TELEGRAM_BOT_TOKEN)
+    bot.send_message(chat_id=CHAT_ID, text=message)
 
 def fetch_data():
     try:
@@ -135,9 +143,13 @@ def main():
 
     update_history(scan_id, total_changed_rows)
 
-    print(f"📊  Изменено записей: {total_changed_rows}")
-    print(f"⏳  Время выполнения: {int(time.time()) - start_time} сек.")
-
+    # Отправляем сообщение в Telegram с результатами
+    message = (
+        f"✅ Все обменники обновлены успешно.\n"
+        f"📊 Изменено записей: {total_changed_rows}\n"
+        f"⏳ Время выполнения: {int(time.time() - start_time)} сек."
+    )
+    send_telegram_message(message)
 
 if __name__ == "__main__":
     main()

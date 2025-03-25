@@ -4,3 +4,5 @@ requests[socks]
 httpx
 httpx[http2]
 aiomysql
+dnspython
+python-telegram-bot

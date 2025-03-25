@@ -5,7 +5,7 @@ x-common-config: &common-config
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME}
       API_URL: ${API_URL}
-      BOT_SECRET: ${BOT_SECRET}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       CHAT_ID: ${CHAT_ID}
       PROXY: ${PROXY}
     restart: unless-stopped
@@ -16,7 +16,7 @@ services:
   python_app:
     <<: *common-config
     build: ./python_app
-    command: ["/bin/sh", "-c", "python bestchange_scan.py && python waf_cms.py && tail -f /dev/null"]
+    command: ["/bin/sh", "-c", "python bestchange_scan.py && python waf_cms.py && python asn_dns.py && tail -f /dev/null"]
     depends_on:
       mysql:
         condition: service_healthy
