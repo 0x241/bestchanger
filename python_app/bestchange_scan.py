@@ -17,6 +17,9 @@ CHAT_ID = os.getenv("CHAT_ID")
 PROXY = os.getenv("PROXY")
 API_URL = os.getenv("API_URL")
 
+# Исключаем из результатов биржи bitfinex, bitstamp, gemini, poloniex, cex, kraken, htx, dzengi, hitbtc, okx, coinbase, yobit, binance
+EXCLUDED_IDS = {496, 500, 508, 492, 497, 498, 499, 501, 503, 504, 512, 515, 510}
+
 # Функция для отправки сообщения в Telegram
 def send_telegram_message(message):
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
@@ -26,27 +29,20 @@ def fetch_data():
     try:
         response = requests.get(API_URL, timeout=20)
         response.raise_for_status()
-        return response.json()["changers"]
+        exchangers = response.json()["changers"]
+        return [ex for ex in exchangers if ex["id"] not in EXCLUDED_IDS]
     except requests.RequestException as e:
         print(f"❌ Ошибка при получении данных: {e}")
         sys.exit(1)
 
+# Получаем реальный урл обменника
 def get_real_url(url):
     try:
         session = requests.Session()
         session.proxies = {"http": PROXY, "https": PROXY}
         
         response = session.head(url, allow_redirects=False, timeout=10)
-        
-        # Проверка на наличие WAF
-        if 'cf-ray' in response.headers:
-            print("⚠️ Обнаружен Cloudflare WAF! Признак: cf-ray")
-            print(f"Заголовки ответа: {response.headers}")
 
-        if 'server' in response.headers and 'cloudflare' in response.headers['server'].lower():
-            print("⚠️ Обнаружен Cloudflare в заголовке 'server'.")
-
-        # Проверка на наличие редиректа
         return response.headers.get('Location', url)
     
     except requests.RequestException as e:

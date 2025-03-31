@@ -16,6 +16,7 @@ from db_queries import (
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
+CF_PROXY = os.getenv("CF_PROXY")
 
 # Установить уровень логирования для httpx на WARNING (для запросов)
 logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -126,9 +127,12 @@ async def fetch_url(client, id, url, scan_id, retries=2):
             response = await client.get(url)
             content = response.text
 
-            # Проверка на Cloudflare
+            # Обход заглушки Cloudflare
             if await is_cloudflare(response.headers, content):
-                logging.info(f"🔒 Обнаружена заглушка Cloudflare на {url}, пропускаем...")
+                logging.info(f"🔒 Обнаружена заглушка Cloudflare на {url}, повторный запрос через прокси...")
+                proxy_url = f"{CF_PROXY}/{domain}"
+                response = await client.get(proxy_url)
+                content = response.text
 
             # Определяем WAF/CDN
             waf = "Not used"
