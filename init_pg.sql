@@ -24,14 +24,14 @@ CREATE TABLE IF NOT EXISTS history_add (
     scan_id INT REFERENCES history(id),
     exchanger_id INT REFERENCES exchangers(id),
     field VARCHAR(255),
-    old_value VARCHAR(255),
-    new_value VARCHAR(255),
+    old_value TEXT,
+    new_value TEXT,
     timestamp TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS rating (
     id SERIAL PRIMARY KEY,
-    exchanger_id INT REFERENCES exchangers(id),
+    exchanger_id INT NOT NULL UNIQUE REFERENCES exchangers(id) ON DELETE CASCADE,
     bc_rating INT,
     reviews_claim INT,
     reviews_closed INT,
@@ -43,9 +43,9 @@ CREATE TABLE IF NOT EXISTS dns_records (
     id SERIAL PRIMARY KEY,
     exchanger_id INT NOT NULL REFERENCES exchangers(id) ON DELETE CASCADE,
     record_type VARCHAR(10) NOT NULL,
-    record_value VARCHAR(255) NOT NULL,
+    record_value TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (exchanger_id, record_value)
+    UNIQUE (exchanger_id, record_type, record_value)
 );
 
 CREATE TABLE IF NOT EXISTS scan_state (
@@ -55,5 +55,11 @@ CREATE TABLE IF NOT EXISTS scan_state (
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_add_scan ON history_add(scan_id);
-CREATE INDEX IF NOT EXISTS idx_dns_records_exchanger ON dns_records(exchanger_id);
 CREATE INDEX IF NOT EXISTS idx_rating_exchanger ON rating(exchanger_id);
+
+ALTER TABLE exchangers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE history ENABLE ROW LEVEL SECURITY;
+ALTER TABLE history_add ENABLE ROW LEVEL SECURITY;
+ALTER TABLE rating ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dns_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scan_state ENABLE ROW LEVEL SECURITY;

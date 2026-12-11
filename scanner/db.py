@@ -1,11 +1,13 @@
 import os
 import json
 import datetime
+import threading
 import psycopg2
 
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 _conn = None
+_lock = threading.Lock()
 
 
 def get_conn():
@@ -18,16 +20,25 @@ def get_conn():
 
 
 def _query(sql, params=(), fetch=None):
-    conn = get_conn()
-    with conn.cursor() as cur:
-        cur.execute(sql, params)
-        result = None
-        if fetch == "one":
-            result = cur.fetchone()
-        elif fetch == "all":
-            result = cur.fetchall()
-        conn.commit()
-    return result
+    global _conn
+    with _lock:
+        conn = get_conn()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                result = None
+                if fetch == "one":
+                    result = cur.fetchone()
+                elif fetch == "all":
+                    result = cur.fetchall()
+            conn.commit()
+            return result
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                _conn = None
+            raise
 
 
 def insert_history(scan_name):

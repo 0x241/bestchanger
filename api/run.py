@@ -2,6 +2,7 @@ import os
 import sys
 import time
 import json
+import hmac
 import traceback
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
@@ -29,7 +30,9 @@ def run_stages(stage, deadline):
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if RUN_SECRET and self.headers.get("Authorization") != "Bearer " + RUN_SECRET:
+        provided = (self.headers.get("Authorization") or "").encode("utf-8", "surrogateescape")
+        expected = ("Bearer " + RUN_SECRET).encode() if RUN_SECRET else b""
+        if not RUN_SECRET or not hmac.compare_digest(expected, provided):
             return self._respond(401, {"ok": False, "error": "unauthorized"})
 
         stage = parse_qs(urlparse(self.path).query).get("stage", ["all"])[0]
@@ -47,11 +50,11 @@ class handler(BaseHTTPRequestHandler):
                 "results": results,
             })
         except Exception as e:
+            traceback.print_exc()
             self._respond(500, {
                 "ok": False,
                 "stage": stage,
                 "error": str(e),
-                "trace": traceback.format_exc(),
             })
 
     def _respond(self, code, payload):

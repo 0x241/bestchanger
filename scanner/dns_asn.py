@@ -19,7 +19,7 @@ from scanner.tg import notify
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "PTR", "SRV", "CAA", "DS", "DNSKEY", "TLSA", "HINFO", "SSHFP"]
+RECORD_TYPES = ["A", "AAAA", "CNAME", "MX", "NS", "TXT", "SOA", "PTR", "SRV", "CAA", "SPF", "DS", "DNSKEY", "TLSA", "HINFO", "SSHFP"]
 
 
 def clean_domain(url):
@@ -30,21 +30,31 @@ async def get_asn(ip_addresses, resolver):
     asns = set()
     for ip in ip_addresses:
         try:
-            ptr = ipaddress.ip_address(ip).reverse_pointer
-            answers = await resolver.resolve(f"{ptr}.origin.asn.cymru.com", "TXT")
+            addr = ipaddress.ip_address(ip)
+            ptr = addr.reverse_pointer
+            if addr.version == 6:
+                ptr = ptr.removesuffix(".ip6.arpa")
+                zone = "origin6.asn.cymru.com"
+            else:
+                ptr = ptr.removesuffix(".in-addr.arpa")
+                zone = "origin.asn.cymru.com"
+            answers = await resolver.resolve(f"{ptr}.{zone}", "TXT")
             txt = b" ".join(answers[0].strings).decode()
             parts = [p.strip() for p in txt.split("|")]
-            if parts and parts[0].isdigit():
-                cc = parts[2] if len(parts) > 2 else ""
-                asns.add(f"AS{parts[0]}" + (f" ({cc})" if cc else ""))
+            cc = parts[2] if len(parts) > 2 else ""
+            for asn in parts[0].split() if parts else []:
+                if asn.isdigit():
+                    asns.add(f"AS{asn}" + (f" ({cc})" if cc else ""))
         except Exception as e:
             logging.warning(f"ASN не найден для IP {ip}: {e}")
     return asns if asns else {"Unknown"}
 
 
-async def get_dns_records(domain, resolver):
+async def get_dns_records(domain, resolver, deadline):
     records = []
     for record_type in RECORD_TYPES:
+        if time.time() > deadline:
+            break
         try:
             answers = await resolver.resolve(domain, record_type)
             if answers:
@@ -62,16 +72,16 @@ async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
         return
     domain = clean_domain(url)
 
-    existing_records = get_existing_dns_and_asn(exchanger_id)
+    existing_records = await asyncio.to_thread(get_existing_dns_and_asn, exchanger_id)
     existing_dns_records = {(rec[0], rec[1]) for rec in existing_records}
     existing_asns = {rec[1] for rec in existing_records if rec[0] == "ASN"}
 
-    dns_records = await get_dns_records(domain, resolver)
+    dns_records = await get_dns_records(domain, resolver, deadline)
 
     for record_type, record_value in dns_records:
         if (record_type, record_value) not in existing_dns_records:
-            insert_dns_record(exchanger_id, record_type, record_value)
-            insert_history_add(scan_id, exchanger_id, record_type, "Not Found", record_value)
+            await asyncio.to_thread(insert_dns_record, exchanger_id, record_type, record_value)
+            await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, record_type, "Not Found", record_value)
 
     ip_addresses = {value for record_type, value in dns_records if record_type in ("A", "AAAA")}
 
@@ -79,31 +89,31 @@ async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
         asns = await get_asn(ip_addresses, resolver)
         for asn in asns:
             if asn not in existing_asns:
-                insert_asn_record(exchanger_id, asn)
-                insert_history_add(scan_id, exchanger_id, "ASN", ", ".join(existing_asns) if existing_asns else "Not Found", asn)
+                await asyncio.to_thread(insert_asn_record, exchanger_id, asn)
+                await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, "ASN", ", ".join(existing_asns) if existing_asns else "Not Found", asn)
 
 
 async def _run(scan_id, deadline, chunk_size=50):
     resolver = dns.asyncresolver.Resolver()
-    last_id = get_state("dns")
+    last_id = await asyncio.to_thread(get_state, "dns")
     processed = 0
     resumed = last_id > 0
 
     while time.time() < deadline:
-        batch = get_exchangers(after_id=last_id, limit=chunk_size)
+        batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
         if not batch:
             last_id = 0
-            set_state("dns", 0)
+            await asyncio.to_thread(set_state, "dns", 0)
             break
         tasks = [process_dns_and_asn(id, url, scan_id, resolver, deadline) for id, url in batch]
         await asyncio.gather(*tasks)
         processed += len(batch)
         last_id = batch[-1][0]
-        set_state("dns", last_id)
+        await asyncio.to_thread(set_state, "dns", last_id)
 
     completed = last_id == 0
     if not completed:
-        set_state("dns", last_id)
+        await asyncio.to_thread(set_state, "dns", last_id)
     return {
         "processed": processed,
         "completed": completed,
@@ -113,12 +123,12 @@ async def _run(scan_id, deadline, chunk_size=50):
 
 
 async def _run_wrapper(deadline):
-    scan_id = insert_history("Sequential DNS records and ASN detect")
+    scan_id = await asyncio.to_thread(insert_history, "Sequential DNS records and ASN detect")
     result = {}
     try:
         result = await _run(scan_id, deadline)
     finally:
-        update_history(scan_id, result.get("processed", 0))
+        await asyncio.to_thread(update_history, scan_id, result.get("processed", 0))
     result["scan_id"] = scan_id
     return result
 

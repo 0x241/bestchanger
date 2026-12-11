@@ -20,9 +20,10 @@ docker-compose up -d
 
 1. В Supabase (SQL Editor) выполнить `init_pg.sql`.
 2. В Vercel → Project → Settings → Environment Variables задать:
-   - `DATABASE_URL` — connection string Supabase **pooler, session mode, порт 6543** (`sslmode=require`)
-   - `API_URL`, `TELEGRAM_BOT_TOKEN`, `CHAT_ID`, `PROXY`, `CF_PROXY` (опционально)
-   - `RUN_SECRET` — секрет для авторизации вызовов
+   - `DATABASE_URL` — connection string Supabase **pooler, transaction mode, порт 6543** (`sslmode=require`; для serverless обязателен transaction mode, session mode — порт 5432)
+   - `API_URL` — **обязательно для `stage=scan`/`stage=all`**: URL BestChange API со списком обменников
+   - `TELEGRAM_BOT_TOKEN`, `CHAT_ID`, `PROXY`, `CF_PROXY` (опционально)
+   - `RUN_SECRET` — **обязательно**: секрет для авторизации вызовов (без него эндпоинт отклоняет все запросы с 401)
    - `TIME_BUDGET` (опционально, по умолчанию 270)
 3. Деплой: `vercel --prod` (или привязка репозитория в Vercel).
 4. Запуск вручную:

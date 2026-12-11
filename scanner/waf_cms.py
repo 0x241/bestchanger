@@ -80,7 +80,7 @@ async def check_api_for_platform(client, url):
                 elif platform == "exchanger-cms":
                     try:
                         data = json.loads(content)
-                        if isinstance(data.get("result"), list) and len(data["result"]) >= 2:
+                        if isinstance(data, dict) and isinstance(data.get("result"), list) and len(data["result"]) >= 2:
                             return "exchanger-cms", f"API match ({endpoint})"
                     except json.JSONDecodeError:
                         continue
@@ -106,14 +106,14 @@ async def check_api_for_platform(client, url):
 
 async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
     if time.time() > deadline:
-        return 0
+        return False, 0
     url = clean_url(url)
     domain = urlparse(url).netloc
 
     async with sem:
         for attempt in range(retries):
             if time.time() > deadline:
-                return 0
+                return False, 0
             try:
                 response = await client.get(url)
                 content = response.text
@@ -137,59 +137,67 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
 
                 logging.info(f"✅ {url} → WAF: {waf}, Platform: {platform} (via {platform_method})")
 
-                existing_platform, existing_waf = get_existing_platform_and_waf(id)
+                existing_platform, existing_waf = await asyncio.to_thread(get_existing_platform_and_waf, id)
                 changed_rows = 0
 
                 if existing_platform != platform or existing_waf != waf:
                     if existing_platform != platform:
-                        insert_history_add(scan_id, id, "platform", existing_platform, platform)
+                        await asyncio.to_thread(insert_history_add, scan_id, id, "platform", existing_platform, platform)
                         changed_rows += 1
                     if existing_waf != waf:
-                        insert_history_add(scan_id, id, "waf_status", existing_waf, waf)
+                        await asyncio.to_thread(insert_history_add, scan_id, id, "waf_status", existing_waf, waf)
                         changed_rows += 1
-                    update_platform_and_waf(id, platform, waf)
+                    await asyncio.to_thread(update_platform_and_waf, id, platform, waf)
 
                 headers_data = {
                     "headers": dict(response.headers),
-                    "cookies": {key: value for key, value in response.cookies.items()},
+                    "cookies": {cookie.name: cookie.value for cookie in response.cookies.jar},
                 }
-                update_exchanger_headers(id, headers_data)
+                await asyncio.to_thread(update_exchanger_headers, id, headers_data)
 
-                return changed_rows
+                return True, changed_rows
 
             except httpx.TimeoutException as e:
                 logging.warning(f"⚠️ Таймаут {url}: {e} (попытка {attempt + 1}/{retries})")
             except httpx.RequestError as e:
                 logging.warning(f"⚠️ Ошибка {url}: {e} (попытка {attempt + 1}/{retries})")
 
-    return 0
+    return False, 0
 
 
 async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
     sem = asyncio.Semaphore(concurrency)
-    last_id = get_state("waf")
+    last_id = await asyncio.to_thread(get_state, "waf")
     total_changed_rows = 0
     processed = 0
     resumed = last_id > 0
 
+    completed = False
     timeout = httpx.Timeout(10.0, connect=20.0)
     async with httpx.AsyncClient(http2=True, timeout=timeout) as client:
         while time.time() < deadline:
-            batch = get_exchangers(after_id=last_id, limit=chunk_size)
+            batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
             if not batch:
+                completed = True
                 last_id = 0
-                set_state("waf", 0)
+                await asyncio.to_thread(set_state, "waf", 0)
                 break
             tasks = [fetch_url(client, sem, id, url, scan_id, deadline) for id, url in batch]
             results = await asyncio.gather(*tasks)
-            total_changed_rows += sum(results)
-            processed += len(batch)
-            last_id = batch[-1][0]
-            set_state("waf", last_id)
+            confirmed = 0
+            for (row_id, _), (ok, changed) in zip(batch, results):
+                if not ok:
+                    break
+                confirmed += 1
+                total_changed_rows += changed
+            if confirmed == 0:
+                break
+            processed += confirmed
+            last_id = batch[confirmed - 1][0]
+            await asyncio.to_thread(set_state, "waf", last_id)
 
-    completed = last_id == 0
     if not completed:
-        set_state("waf", last_id)
+        await asyncio.to_thread(set_state, "waf", last_id)
     return {
         "processed": processed,
         "changed_rows": total_changed_rows,
@@ -200,12 +208,12 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
 
 
 async def _run_wrapper(deadline):
-    scan_id = insert_history("Sequential WAF and CMS detect")
+    scan_id = await asyncio.to_thread(insert_history, "Sequential WAF and CMS detect")
     result = {"changed_rows": 0}
     try:
         result = await _run(scan_id, deadline)
     finally:
-        update_history(scan_id, result.get("changed_rows", 0))
+        await asyncio.to_thread(update_history, scan_id, result.get("changed_rows", 0))
     result["scan_id"] = scan_id
     return result
 
