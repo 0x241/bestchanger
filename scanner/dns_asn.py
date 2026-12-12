@@ -48,7 +48,9 @@ async def get_asn(ip_addresses, resolver):
 
 
 async def get_dns_records(domain, resolver, deadline):
+    """Return (records, finished). NXDOMAIN finishes the name. Other errors do not."""
     records = []
+    failed = False
     for record_type in RECORD_TYPES:
         if time.time() > deadline:
             return records, False
@@ -59,32 +61,37 @@ async def get_dns_records(domain, resolver, deadline):
                     records.append((record_type, str(answer)))
         except dns.resolver.NoAnswer:
             pass
+        except dns.resolver.NXDOMAIN:
+            return records, True
         except Exception as e:
             logging.warning(f"Не удалось получить {record_type} для {domain}: {e}")
-    return records, True
+            failed = True
+    return records, not failed
 
 
 async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
-    """True when this exchanger is finished. False when the time budget ran out."""
+    """Return (finished, inserted). Unfinished means the budget ran out or a query failed."""
     if time.time() > deadline:
-        return False
+        return False, 0
     domain = clean_domain(url)
     if not domain:
-        return True
+        return True, 0
 
     existing_records = await asyncio.to_thread(get_existing_dns_and_asn, exchanger_id)
     existing_dns_records = {(rec[0], rec[1]) for rec in existing_records}
     existing_asns = {rec[1] for rec in existing_records if rec[0] == "ASN"}
 
     dns_records, finished = await get_dns_records(domain, resolver, deadline)
+    inserted = 0
 
     for record_type, record_value in dns_records:
         if (record_type, record_value) not in existing_dns_records:
             await asyncio.to_thread(insert_dns_record, exchanger_id, record_type, record_value)
             await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, record_type, "Not Found", record_value)
+            inserted += 1
 
     if not finished or time.time() > deadline:
-        return False
+        return False, inserted
 
     ip_addresses = {value for record_type, value in dns_records if record_type in ("A", "AAAA")}
 
@@ -94,8 +101,9 @@ async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
             if asn not in existing_asns:
                 await asyncio.to_thread(insert_asn_record, exchanger_id, asn)
                 await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, "ASN", ", ".join(existing_asns) if existing_asns else "Not Found", asn)
+                inserted += 1
     await asyncio.to_thread(mark_checked, exchanger_id, "dns")
-    return True
+    return True, inserted
 
 
 async def _run(scan_id, deadline, chunk_size=50):
@@ -104,6 +112,7 @@ async def _run(scan_id, deadline, chunk_size=50):
     resolver.lifetime = 4
     last_id = await asyncio.to_thread(get_state, "dns")
     processed = 0
+    changed_rows = 0
     resumed = last_id > 0
     completed = False
 
@@ -122,8 +131,9 @@ async def _run(scan_id, deadline, chunk_size=50):
             break
         tasks = [process_dns_and_asn(id, url, scan_id, resolver, deadline) for id, url in batch]
         results = await asyncio.gather(*tasks)
+        changed_rows += sum(inserted for _, inserted in results)
         confirmed = 0
-        for ok in results:
+        for ok, _inserted in results:
             if not ok:
                 break
             confirmed += 1
@@ -137,6 +147,7 @@ async def _run(scan_id, deadline, chunk_size=50):
         await asyncio.to_thread(set_state, "dns", last_id)
     return {
         "processed": processed,
+        "changed_rows": changed_rows,
         "completed": completed,
         "next_last_id": 0 if completed else last_id,
         "resumed": resumed,
@@ -149,7 +160,7 @@ async def _run_wrapper(deadline):
     try:
         result = await _run(scan_id, deadline)
     finally:
-        await asyncio.to_thread(update_history, scan_id, result.get("processed", 0))
+        await asyncio.to_thread(update_history, scan_id, result.get("changed_rows", 0))
     result["scan_id"] = scan_id
     return result
 
@@ -160,7 +171,7 @@ def run_sync(deadline):
     elapsed = int(time.time() - start_time)
     result["elapsed_sec"] = elapsed
     notify(
-        f"✅ DNS-записи и ASN: обработано {result['processed']}\n"
+        f"✅ DNS-записи и ASN: обработано {result['processed']}, изменено {result['changed_rows']}\n"
         f"🔁 Завершено полностью: {result['completed']}\n"
         f"⏳ Время выполнения: {elapsed} сек."
     )

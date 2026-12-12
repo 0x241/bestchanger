@@ -17,9 +17,9 @@ def migrate():
     sql = SCHEMA_PATH.read_text(encoding="utf-8")
     conn = psycopg2.connect(database_url(), connect_timeout=10)
     try:
-        conn.autocommit = True
-        with conn.cursor() as cur:
-            for statement in _statements(sql):
-                cur.execute(statement)
+        with conn:
+            with conn.cursor() as cur:
+                for statement in _statements(sql):
+                    cur.execute(statement)
     finally:
         conn.close()

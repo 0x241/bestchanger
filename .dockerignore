@@ -6,6 +6,7 @@ venv/
 .venv/
 .env
 .env.*
+*.env
 !.env.example
 *.log
 *.sqlite3

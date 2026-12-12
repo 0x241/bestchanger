@@ -158,6 +158,10 @@ def write_env():
         values["RESCAN_HOURS"] = existing["RESCAN_HOURS"]
 
     ENV_PATH.write_text(_format_env(values), encoding="utf-8")
+    try:
+        ENV_PATH.chmod(0o600)
+    except OSError:
+        pass
     _load_dotenv()
     for name, value in values.items():
         os.environ[name] = value

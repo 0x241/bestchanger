@@ -13,7 +13,7 @@ pip install -r requirements.txt
 
 python -m scanner env
 
-docker compose up -d
+docker compose up -d --wait
 
 python -m scanner
 ```

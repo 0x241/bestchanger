@@ -20,7 +20,7 @@ def main(argv=None):
         return 0 if ok else 1
 
     from scanner.migrate import migrate
-    from scanner.pipeline import run_stages
+    from scanner.pipeline import ScanBusy, run_stages
 
     if command == "migrate":
         migrate()
@@ -28,7 +28,11 @@ def main(argv=None):
         return 0
 
     migrate()
-    results = run_stages(command, float("inf"))
+    try:
+        results = run_stages(command, float("inf"))
+    except ScanBusy:
+        print("scan already running", file=sys.stderr)
+        return 1
     print(results)
     return 0
 

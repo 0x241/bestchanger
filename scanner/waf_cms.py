@@ -101,16 +101,40 @@ def clean_url(url):
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+class DeadlineReached(Exception):
+    pass
+
+
+def request_timeout(deadline):
+    left = deadline - time.time()
+    if left <= 0:
+        raise DeadlineReached()
+    return httpx.Timeout(min(10.0, left), connect=min(20.0, left))
+
+
+def header_blob(response):
+    parts = [str(item.headers) for item in response.history]
+    parts.append(str(response.headers))
+    return "\n".join(parts)
+
+
+async def _get(client, url, deadline):
+    return await client.get(url, timeout=request_timeout(deadline))
+
+
 async def is_cloudflare(headers, content):
+    blob = f"{headers}\n{content}"
     cf_patterns = [
         r"Ray ID: [0-9a-fA-F]{16}",
         r"cf-chl-bypass",
+        r"cf-chl-",
+        r"cf-mitigated",
         r"cf_captcha_kind",
         r"<title>.*?(Just a moment|Un momento|Ein Moment|Un instant|Подождите).*?</title>",
         r"(checking your browser|проверка браузера|verificando su navegador|vérification de votre navigateur)",
         r"(DDoS protection by Cloudflare|Cloudflare Ray ID|Cloudflare vérification|Защита Cloudflare)",
     ]
-    return any(re.search(pattern, content, re.IGNORECASE) for pattern in cf_patterns)
+    return any(re.search(pattern, blob, re.IGNORECASE) for pattern in cf_patterns)
 
 
 def _generator_content(page):
@@ -212,7 +236,7 @@ def _cms_version(content):
     return None
 
 
-async def check_api_for_platform(client, url, page_content=""):
+async def check_api_for_platform(client, url, deadline, page_content=""):
     for platform, endpoints in api_patterns.items():
         if platform == "iexexchanger":
             # The pattern is a script path on the homepage, not a request URL.
@@ -221,11 +245,13 @@ async def check_api_for_platform(client, url, page_content=""):
                 continue
             try:
                 js_url = f"{url.rstrip('/')}{match.group()}"
-                js_response = await client.get(js_url)
+                js_response = await _get(client, js_url, deadline)
                 if js_response.status_code == 200:
                     js_content = js_response.text
                     if "iEXExchanger initiated" in js_content or "License agreement for the iEXExchanger" in js_content:
                         return "iexexchanger", f"API match ({match.group()})", js_content
+            except DeadlineReached:
+                raise
             except httpx.RequestError as e:
                 logging.warning(f"Ошибка при запросе к API {url}: {e}")
             continue
@@ -233,7 +259,7 @@ async def check_api_for_platform(client, url, page_content=""):
         for endpoint in endpoints:
             try:
                 api_url = f"{url.rstrip('/')}{endpoint}"
-                response = await client.get(api_url)
+                response = await _get(client, api_url, deadline)
                 if response.status_code != 200:
                     continue
 
@@ -255,6 +281,8 @@ async def check_api_for_platform(client, url, page_content=""):
                     if "premium_script.js" in content:
                         return "premiumexchanger", f"API match ({endpoint})", content
 
+            except DeadlineReached:
+                raise
             except httpx.RequestError as e:
                 logging.warning(f"Ошибка при запросе к API {url}: {e}")
     return "Unknown", "no match", None
@@ -275,27 +303,31 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
             if time.time() > deadline:
                 return "defer", 0
             try:
-                response = await client.get(url)
+                response = await _get(client, url, deadline)
                 content = response.text
+                headers = header_blob(response)
+                challenged = await is_cloudflare(headers, content)
 
-                if await is_cloudflare(response.headers, content):
+                if challenged:
                     logging.info(f"🔒 Cloudflare-заглушка на {url}")
                     proxy_base = cf_proxy()
                     if proxy_base:
                         proxy_url = f"{proxy_base}/{domain}"
-                        response = await client.get(proxy_url)
+                        response = await _get(client, proxy_url, deadline)
                         content = response.text
+                        headers = header_blob(response)
+                        challenged = await is_cloudflare(headers, content)
 
                 waf = "Not used"
                 for waf_name, pattern in waf_patterns.items():
-                    if pattern.search(str(response.headers)):
+                    if pattern.search(headers):
                         waf = waf_name
                         break
 
-                platform, platform_method = score_platform(str(response.headers), content)
+                platform, platform_method = score_platform(headers, content)
                 version_body = content
                 if platform == "Unknown" or platform.endswith(" (probable)"):
-                    api_name, api_method, api_body = await check_api_for_platform(client, url, content)
+                    api_name, api_method, api_body = await check_api_for_platform(client, url, deadline, content)
                     if api_name != "Unknown":
                         platform, platform_method, version_body = api_name, api_method, api_body or content
                 version = extract_version(platform, version_body)
@@ -303,19 +335,28 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
                     script = re.search(api_patterns["iexexchanger"][0], content)
                     if script:
                         try:
-                            js = await client.get(f"{url.rstrip('/')}{script.group()}")
+                            js = await _get(client, f"{url.rstrip('/')}{script.group()}", deadline)
                             if js.status_code == 200:
                                 version = extract_version(platform, js.text)
+                        except DeadlineReached:
+                            raise
                         except httpx.RequestError as exc:
                             logging.warning(f"Ошибка версии {url}: {exc}")
                 version_path = version_urls.get(platform_base(platform))
                 if version is None and version_path and version_body is content:
                     try:
-                        probed = await client.get(f"{url.rstrip('/')}{version_path}")
+                        probed = await _get(client, f"{url.rstrip('/')}{version_path}", deadline)
                         if probed.status_code == 200:
                             version = extract_version(platform, probed.text)
+                    except DeadlineReached:
+                        raise
                     except httpx.RequestError as exc:
                         logging.warning(f"Ошибка версии {url}: {exc}")
+
+                if response.status_code >= 400 and platform == "Unknown" and not challenged:
+                    if response.status_code >= 500 or waf == "Not used":
+                        logging.warning(f"Пропуск {url}: HTTP {response.status_code}, платформа не найдена")
+                        return "fail", 0
 
                 logging.info(
                     f"✅ {url} → WAF: {waf}, Platform: {platform}"
@@ -356,6 +397,8 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
 
                 return "ok", changed_rows
 
+            except DeadlineReached:
+                return "defer", 0
             except httpx.TimeoutException as e:
                 logging.warning(f"⚠️ Таймаут {url}: {e} (попытка {attempt + 1}/{retries})")
             except Exception as e:
@@ -373,7 +416,7 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
 
     completed = False
     timeout = httpx.Timeout(10.0, connect=20.0)
-    async with httpx.AsyncClient(timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
         while time.time() < deadline:
             batch = await asyncio.to_thread(
                 get_active_exchangers,

@@ -118,18 +118,55 @@ def insert_rating(id, bc_rating, reviews_claim, reviews_closed, reviews_neutral,
     )
 
 
+def _history_text(value):
+    return None if value is None else str(value)
+
+
 def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
     timestamp = datetime.datetime.now(datetime.timezone.utc)
     _query(
         """
-        INSERT INTO history_add (scan_id, exchanger_id, field, old_value, new_value, timestamp)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        WITH added AS (
+            INSERT INTO history_add (scan_id, exchanger_id, field, old_value, new_value, timestamp)
+            VALUES (%s, %s, %s, %s, %s, %s)
+        )
+        UPDATE exchangers SET last_updated = %s WHERE id = %s
         """,
-        (scan_id, exchanger_id, field, str(old_value), str(new_value), timestamp),
+        (
+            scan_id,
+            exchanger_id,
+            field,
+            _history_text(old_value),
+            _history_text(new_value),
+            timestamp,
+            timestamp,
+            exchanger_id,
+        ),
     )
+
+
+def acquire_run(token, ttl_seconds=600):
+    """Lease the single-runner row. Same token refreshes it. Another token waits out the lease."""
+    row = _query(
+        """
+        INSERT INTO run_lock (id, locked_until, token)
+        VALUES (1, NOW() + make_interval(secs => %s), %s)
+        ON CONFLICT (id) DO UPDATE
+        SET locked_until = EXCLUDED.locked_until,
+            token = EXCLUDED.token
+        WHERE run_lock.locked_until < NOW() OR run_lock.token = EXCLUDED.token
+        RETURNING token
+        """,
+        (int(ttl_seconds), token),
+        fetch="one",
+    )
+    return row is not None
+
+
+def release_run(token):
     _query(
-        "UPDATE exchangers SET last_updated = %s WHERE id = %s",
-        (timestamp, exchanger_id),
+        "UPDATE run_lock SET locked_until = TO_TIMESTAMP(0) WHERE id = 1 AND token = %s",
+        (token,),
     )
 
 
