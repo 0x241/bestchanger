@@ -1,21 +1,19 @@
 import requests
 import sys
 import os
-import json
 import time
 import concurrent.futures
 from telegram import Bot
-from urllib.parse import urlparse
+from urllib.parse import urljoin
 from db_queries import (
     insert_history, update_history, get_existing_exchanger, update_exchanger,
     insert_exchanger, get_existing_rating, update_rating, insert_rating,
-    insert_history_add, count_history_changes
+    insert_history_add,
 )
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
 PROXY = os.getenv("PROXY")
-API_URL = os.getenv("API_URL")
 
 # Исключаем из результатов биржи bitfinex, bitstamp, gemini, poloniex, cex, kraken, htx, dzengi, hitbtc, okx, coinbase, yobit, binance
 EXCLUDED_IDS = {496, 500, 508, 492, 497, 498, 499, 501, 503, 504, 512, 515, 510}
@@ -25,54 +23,79 @@ def send_telegram_message(message):
     bot = Bot(token=TELEGRAM_BOT_TOKEN)
     bot.send_message(chat_id=CHAT_ID, text=message)
 
+def changers_url():
+    explicit = os.getenv("API_URL")
+    if explicit:
+        return explicit
+    key = os.getenv("BESTCHANGE_API_KEY")
+    if not key:
+        raise RuntimeError("Set API_URL or BESTCHANGE_API_KEY")
+    host = (os.getenv("BESTCHANGE_API_HOST") or "https://bestchange.app").rstrip("/")
+    return f"{host}/v2/{key}/changers/ru"
+
+
 def fetch_data():
     try:
-        response = requests.get(API_URL, timeout=20)
+        response = requests.get(changers_url(), timeout=20)
         response.raise_for_status()
         exchangers = response.json()["changers"]
-        return [ex for ex in exchangers if ex["id"] not in EXCLUDED_IDS]
-    except requests.RequestException as e:
-        print(f"❌ Ошибка при получении данных: {e}")
+        return [ex for ex in exchangers if isinstance(ex, dict) and ex.get("id") not in EXCLUDED_IDS and "id" in ex]
+    except (requests.RequestException, RuntimeError) as e:
+        status = getattr(getattr(e, "response", None), "status_code", "")
+        print(f"❌ Ошибка при получении данных: {type(e).__name__} {status}")
         sys.exit(1)
 
 # Получаем реальный урл обменника
 def get_real_url(url):
     try:
         session = requests.Session()
-        session.proxies = {"http": PROXY, "https": PROXY}
+        if PROXY:
+            session.proxies = {"http": PROXY, "https": PROXY}
         
         response = session.head(url, allow_redirects=False, timeout=10)
-
-        return response.headers.get('Location', url)
+        if not response.headers.get("Location") and response.status_code in (200, 405):
+            response = session.get(url, allow_redirects=False, timeout=10)
+        location = response.headers.get("Location")
+        return urljoin(url, location) if location else url
     
     except requests.RequestException as e:
         print(f"❌ Ошибка при получении реального URL: {e}")
         return url
 
+def to_int(value, default=0):
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
 def map_to_db_format(exchanger):
     """Преобразует данные из JSON в формат базы данных."""
-    # Получаем реальный URL (предпочтительно 'ru', иначе 'en')
-    real_url = get_real_url(exchanger["urls"].get("ru") or exchanger["urls"].get("en", ""))
+    urls = exchanger.get("urls") or {}
+    pages = exchanger.get("pages") or {}
+    if not isinstance(urls, dict):
+        urls = {}
+    if not isinstance(pages, dict):
+        pages = {}
+    reviews = exchanger.get("reviews") or {}
+    if not isinstance(reviews, dict):
+        reviews = {}
 
-    # Получаем страницу обменника (предпочтительно 'ru', иначе 'en')
-    page_url = exchanger["pages"].get("ru") or exchanger["pages"].get("en", "")
-
-    # Данные рейтинга и отзывов
-    rating = exchanger.get("rating", 0)
-    reviews = exchanger.get("reviews", {})
+    real_url = get_real_url(urls.get("ru") or urls.get("en") or "")
+    page_url = pages.get("ru") or pages.get("en") or ""
 
     return (
         exchanger["id"],
-        exchanger["name"],
-        real_url,  # Используем реальный URL
-        exchanger["reserve"],
-        1 if exchanger["active"] else 0,
-        page_url,  # Используем страницу обменника
-        rating,  # Рейтинг BestChange
-        reviews.get("claim", 0),  # Жалобы
-        reviews.get("closed", 0),  # Закрытые
-        reviews.get("neutral", 0),  # Нейтральные
-        reviews.get("positive", 0)  # Положительные
+        exchanger.get("name") or "",
+        real_url,
+        to_int(exchanger.get("reserve")),
+        1 if exchanger.get("active") else 0,
+        page_url,
+        to_int(exchanger.get("rating")),
+        to_int(reviews.get("claim")),
+        to_int(reviews.get("closed")),
+        to_int(reviews.get("neutral")),
+        to_int(reviews.get("positive")),
     )
 
 def update_db_batch(exchangers, scan_id):
@@ -129,7 +152,8 @@ def main():
 
     # Обновление данных с использованием потоков
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
-        chunk_size = len(exchangers_data) // 5
+        workers = 5
+        chunk_size = max(1, (len(exchangers_data) + workers - 1) // workers)
         futures = [
             executor.submit(update_db_batch, exchangers_data[i:i + chunk_size], scan_id)
             for i in range(0, len(exchangers_data), chunk_size)

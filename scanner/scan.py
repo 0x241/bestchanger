@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import logging
 import concurrent.futures
 import requests
 from urllib.parse import urljoin
@@ -14,17 +15,38 @@ from scanner.db import (
 )
 from scanner.tg import notify
 
-API_URL = os.getenv("API_URL")
 PROXY = os.getenv("PROXY")
 
 EXCLUDED_IDS = {496, 500, 508, 492, 497, 498, 499, 501, 503, 504, 512, 515, 510}
 
 
+def changers_url():
+    explicit = os.getenv("API_URL")
+    if explicit:
+        return explicit
+    key = os.getenv("BESTCHANGE_API_KEY")
+    if not key:
+        raise RuntimeError("Set API_URL or BESTCHANGE_API_KEY")
+    host = (os.getenv("BESTCHANGE_API_HOST") or "https://bestchange.app").rstrip("/")
+    return f"{host}/v2/{key}/changers/ru"
+
+
 def fetch_data():
-    response = requests.get(API_URL, timeout=20)
-    response.raise_for_status()
+    try:
+        response = requests.get(changers_url(), timeout=20)
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        status = exc.response.status_code if exc.response is not None else ""
+        raise RuntimeError(f"BestChange changers request failed: {type(exc).__name__} {status}") from None
     exchangers = response.json()["changers"]
-    return [ex for ex in exchangers if ex["id"] not in EXCLUDED_IDS]
+    return [ex for ex in exchangers if isinstance(ex, dict) and "id" in ex and ex["id"] not in EXCLUDED_IDS]
+
+
+def to_int(value, default=0):
+    try:
+        return int(round(float(value)))
+    except (TypeError, ValueError):
+        return default
 
 
 def get_real_url(url, deadline):
@@ -37,6 +59,11 @@ def get_real_url(url, deadline):
         if PROXY:
             session.proxies = {"http": PROXY, "https": PROXY}
         response = session.head(url, allow_redirects=False, timeout=5)
+        # Some redirects answer only to GET (405/200 without Location).
+        if not response.headers.get("Location") and response.status_code in (200, 405):
+            if time.time() > deadline:
+                return None
+            response = session.get(url, allow_redirects=False, timeout=5)
         location = response.headers.get("Location")
         return urljoin(url, location) if location else url
     except requests.RequestException:
@@ -44,29 +71,35 @@ def get_real_url(url, deadline):
 
 
 def map_to_db_format(exchanger, deadline):
-    real_url = get_real_url(
-        exchanger["urls"].get("ru") or exchanger["urls"].get("en", ""),
-        deadline,
-    )
-    if real_url is None:
-        return None
-    page_url = exchanger["pages"].get("ru") or exchanger["pages"].get("en", "")
-    rating = exchanger.get("rating", 0)
-    reviews = exchanger.get("reviews", {})
-
-    return (
-        exchanger["id"],
-        exchanger["name"],
-        real_url,
-        exchanger["reserve"],
-        1 if exchanger["active"] else 0,
-        page_url,
-        rating,
-        reviews.get("claim", 0),
-        reviews.get("closed", 0),
-        reviews.get("neutral", 0),
-        reviews.get("positive", 0),
-    )
+    try:
+        urls = exchanger.get("urls") or {}
+        pages = exchanger.get("pages") or {}
+        if not isinstance(urls, dict):
+            urls = {}
+        if not isinstance(pages, dict):
+            pages = {}
+        real_url = get_real_url(urls.get("ru") or urls.get("en") or "", deadline)
+        if real_url is None:
+            return None
+        reviews = exchanger.get("reviews") or {}
+        if not isinstance(reviews, dict):
+            reviews = {}
+        return (
+            exchanger["id"],
+            exchanger.get("name") or "",
+            real_url,
+            to_int(exchanger.get("reserve")),
+            1 if exchanger.get("active") else 0,
+            pages.get("ru") or pages.get("en") or "",
+            to_int(exchanger.get("rating")),
+            to_int(reviews.get("claim")),
+            to_int(reviews.get("closed")),
+            to_int(reviews.get("neutral")),
+            to_int(reviews.get("positive")),
+        )
+    except Exception as e:
+        logging.warning(f"Пропуск обменника {exchanger.get('id')}: {type(e).__name__}: {e}")
+        return False
 
 
 def update_db_batch(records, scan_id):
@@ -126,10 +159,16 @@ def run(deadline, chunk_size=50):
 
     last_id = get_state("scan")
     resumed = last_id > 0
-    pending = sorted(
-        (ex for ex in exchangers_data if ex["id"] > last_id),
-        key=lambda ex: ex["id"],
-    )
+    pending = []
+    for ex in exchangers_data:
+        try:
+            ex_id = int(ex["id"])
+        except (KeyError, TypeError, ValueError):
+            logging.warning(f"Пропуск обменника без id: {ex!r}"[:300])
+            continue
+        if ex_id > last_id:
+            pending.append(ex)
+    pending.sort(key=lambda ex: int(ex["id"]))
     processed = 0
     total_changed_rows = 0
 
@@ -150,6 +189,8 @@ def run(deadline, chunk_size=50):
                 if record is None:
                     deferred = True
                     break
+                if record is False:
+                    continue
                 records.append(record)
         finally:
             executor.shutdown(wait=False, cancel_futures=True)
@@ -170,7 +211,7 @@ def run(deadline, chunk_size=50):
 
     elapsed = int(time.time() - start_time)
     notify(
-        f"✅ Все обменники обновлены успешно.\n"
+        f"✅ Обменники обновлены {'полностью' if completed else 'частично'}.\n"
         f"📊 Обработано: {processed}, изменено записей: {total_changed_rows}\n"
         f"🔁 Завершено полностью: {completed}\n"
         f"⏳ Время выполнения: {elapsed} сек."

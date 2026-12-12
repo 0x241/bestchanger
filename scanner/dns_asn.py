@@ -54,7 +54,7 @@ async def get_dns_records(domain, resolver, deadline):
     records = []
     for record_type in RECORD_TYPES:
         if time.time() > deadline:
-            break
+            return records, False
         try:
             answers = await resolver.resolve(domain, record_type)
             if answers:
@@ -64,24 +64,30 @@ async def get_dns_records(domain, resolver, deadline):
             pass
         except Exception as e:
             logging.warning(f"Не удалось получить {record_type} для {domain}: {e}")
-    return records
+    return records, True
 
 
 async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
+    """True when this exchanger is finished. False when the time budget ran out."""
     if time.time() > deadline:
-        return
+        return False
     domain = clean_domain(url)
+    if not domain:
+        return True
 
     existing_records = await asyncio.to_thread(get_existing_dns_and_asn, exchanger_id)
     existing_dns_records = {(rec[0], rec[1]) for rec in existing_records}
     existing_asns = {rec[1] for rec in existing_records if rec[0] == "ASN"}
 
-    dns_records = await get_dns_records(domain, resolver, deadline)
+    dns_records, finished = await get_dns_records(domain, resolver, deadline)
 
     for record_type, record_value in dns_records:
         if (record_type, record_value) not in existing_dns_records:
             await asyncio.to_thread(insert_dns_record, exchanger_id, record_type, record_value)
             await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, record_type, "Not Found", record_value)
+
+    if not finished or time.time() > deadline:
+        return False
 
     ip_addresses = {value for record_type, value in dns_records if record_type in ("A", "AAAA")}
 
@@ -91,27 +97,38 @@ async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
             if asn not in existing_asns:
                 await asyncio.to_thread(insert_asn_record, exchanger_id, asn)
                 await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, "ASN", ", ".join(existing_asns) if existing_asns else "Not Found", asn)
+    return True
 
 
 async def _run(scan_id, deadline, chunk_size=50):
     resolver = dns.asyncresolver.Resolver()
+    resolver.timeout = 2
+    resolver.lifetime = 4
     last_id = await asyncio.to_thread(get_state, "dns")
     processed = 0
     resumed = last_id > 0
+    completed = False
 
     while time.time() < deadline:
         batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
         if not batch:
+            completed = True
             last_id = 0
             await asyncio.to_thread(set_state, "dns", 0)
             break
         tasks = [process_dns_and_asn(id, url, scan_id, resolver, deadline) for id, url in batch]
-        await asyncio.gather(*tasks)
-        processed += len(batch)
-        last_id = batch[-1][0]
+        results = await asyncio.gather(*tasks)
+        confirmed = 0
+        for ok in results:
+            if not ok:
+                break
+            confirmed += 1
+        if confirmed == 0:
+            break
+        processed += confirmed
+        last_id = batch[confirmed - 1][0]
         await asyncio.to_thread(set_state, "dns", last_id)
 
-    completed = last_id == 0
     if not completed:
         await asyncio.to_thread(set_state, "dns", last_id)
     return {

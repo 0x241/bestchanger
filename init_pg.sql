@@ -1,10 +1,10 @@
 CREATE TABLE IF NOT EXISTS exchangers (
     id INT PRIMARY KEY,
-    name VARCHAR(255),
-    url VARCHAR(255),
+    name TEXT,
+    url TEXT,
     reserve BIGINT,
     active INT,
-    bestchange_url VARCHAR(255),
+    bestchange_url TEXT,
     last_updated TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     platform VARCHAR(255),
     waf_status VARCHAR(255),
@@ -55,7 +55,11 @@ CREATE TABLE IF NOT EXISTS scan_state (
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_add_scan ON history_add(scan_id);
-CREATE INDEX IF NOT EXISTS idx_rating_exchanger ON rating(exchanger_id);
+DROP INDEX IF EXISTS idx_rating_exchanger;
+
+ALTER TABLE exchangers ALTER COLUMN name TYPE TEXT;
+ALTER TABLE exchangers ALTER COLUMN url TYPE TEXT;
+ALTER TABLE exchangers ALTER COLUMN bestchange_url TYPE TEXT;
 
 ALTER TABLE exchangers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE history ENABLE ROW LEVEL SECURITY;

@@ -5,6 +5,8 @@ x-common-config: &common-config
       DB_PASSWORD: ${DB_PASSWORD}
       DB_NAME: ${DB_NAME}
       API_URL: ${API_URL}
+      BESTCHANGE_API_KEY: ${BESTCHANGE_API_KEY}
+      BESTCHANGE_API_HOST: ${BESTCHANGE_API_HOST}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN}
       CHAT_ID: ${CHAT_ID}
       PROXY: ${PROXY}

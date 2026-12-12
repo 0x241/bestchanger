@@ -1,10 +1,10 @@
 CREATE TABLE IF NOT EXISTS exchangers (
     id INT AUTO_INCREMENT PRIMARY KEY,
-    name VARCHAR(255),
-    url VARCHAR(255),
+    name TEXT,
+    url TEXT,
     reserve BIGINT,
     active INT,
-    bestchange_url VARCHAR(255),
+    bestchange_url TEXT,
     last_updated TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     platform VARCHAR(255),
     waf_status VARCHAR(255),

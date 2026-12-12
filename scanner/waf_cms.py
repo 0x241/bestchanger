@@ -62,8 +62,24 @@ async def check_platform(headers, content):
     return "Unknown", "no match"
 
 
-async def check_api_for_platform(client, url):
+async def check_api_for_platform(client, url, page_content=""):
     for platform, endpoints in api_patterns.items():
+        if platform == "iexexchanger":
+            # The pattern is a script path on the homepage, not a request URL.
+            match = re.search(endpoints[0], page_content)
+            if not match:
+                continue
+            try:
+                js_url = f"{url.rstrip('/')}{match.group()}"
+                js_response = await client.get(js_url)
+                if js_response.status_code == 200:
+                    js_content = js_response.text
+                    if "iEXExchanger initiated" in js_content or "License agreement for the iEXExchanger" in js_content:
+                        return "iexexchanger", f"API match ({match.group()})"
+            except httpx.RequestError as e:
+                logging.warning(f"Ошибка при запросе к API {url}: {e}")
+            continue
+
         for endpoint in endpoints:
             try:
                 api_url = f"{url.rstrip('/')}{endpoint}"
@@ -89,31 +105,25 @@ async def check_api_for_platform(client, url):
                     if "premium_script.js" in content:
                         return "premiumexchanger", f"API match ({endpoint})"
 
-                elif platform == "iexexchanger":
-                    match = re.search(api_patterns["iexexchanger"][0], content)
-                    if match:
-                        js_url = f"{url.rstrip('/')}{match.group()}"
-                        js_response = await client.get(js_url)
-                        if js_response.status_code == 200:
-                            js_content = js_response.text
-                            if "iEXExchanger initiated" in js_content or "License agreement for the iEXExchanger" in js_content:
-                                return "iexexchanger", f"API match ({endpoint})"
-
             except httpx.RequestError as e:
                 logging.warning(f"Ошибка при запросе к API {url}: {e}")
     return "Unknown", "no match"
 
 
 async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
+    """Return (status, changed_rows). status is ok, fail, or defer."""
     if time.time() > deadline:
-        return False, 0
+        return "defer", 0
     url = clean_url(url)
     domain = urlparse(url).netloc
+    if not domain:
+        logging.warning(f"Пропуск обменника {id}: пустой URL")
+        return "fail", 0
 
     async with sem:
         for attempt in range(retries):
             if time.time() > deadline:
-                return False, 0
+                return "defer", 0
             try:
                 response = await client.get(url)
                 content = response.text
@@ -133,7 +143,7 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
 
                 platform, platform_method = await check_platform(str(response.headers), content)
                 if platform == "Unknown":
-                    platform, platform_method = await check_api_for_platform(client, url)
+                    platform, platform_method = await check_api_for_platform(client, url, content)
 
                 logging.info(f"✅ {url} → WAF: {waf}, Platform: {platform} (via {platform_method})")
 
@@ -155,14 +165,14 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
                 }
                 await asyncio.to_thread(update_exchanger_headers, id, headers_data)
 
-                return True, changed_rows
+                return "ok", changed_rows
 
             except httpx.TimeoutException as e:
                 logging.warning(f"⚠️ Таймаут {url}: {e} (попытка {attempt + 1}/{retries})")
             except httpx.RequestError as e:
                 logging.warning(f"⚠️ Ошибка {url}: {e} (попытка {attempt + 1}/{retries})")
 
-    return False, 0
+    return "fail", 0
 
 
 async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
@@ -185,11 +195,15 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
             tasks = [fetch_url(client, sem, id, url, scan_id, deadline) for id, url in batch]
             results = await asyncio.gather(*tasks)
             confirmed = 0
-            for (row_id, _), (ok, changed) in zip(batch, results):
-                if not ok:
+            for (row_id, _), (status, changed) in zip(batch, results):
+                if status == "defer":
                     break
+                # A dead site must not freeze every exchanger after it.
                 confirmed += 1
-                total_changed_rows += changed
+                if status == "ok":
+                    total_changed_rows += changed
+                else:
+                    logging.warning(f"Обменник {row_id} пропущен после ошибок запроса")
             if confirmed == 0:
                 break
             processed += confirmed
