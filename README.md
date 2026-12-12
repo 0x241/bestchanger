@@ -9,7 +9,9 @@ git clone https://github.com/h4r7w3l1/bestchanger.git
 
 cd bestchanger
 
-pip install -r requirements.txt
+python -c "import sys; raise SystemExit('Python 3.11 or newer is required' if sys.version_info < (3, 11) else 0)"
+
+python -m pip install -r requirements.txt
 
 python -m scanner env
 

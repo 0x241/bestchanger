@@ -97,6 +97,7 @@ run:
 
 local:
 	$(MAKE) up
+	$(PYTHON) -c "import sys; raise SystemExit('Python 3.11 or newer is required' if sys.version_info < (3, 11) else 0)"
 	$(MAKE) env
 	$(MAKE) run
 
