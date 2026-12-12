@@ -12,6 +12,7 @@
 | `TELEGRAM_BOT_TOKEN`, `CHAT_ID` | необязательно, оба сразу | уведомления |
 | `PROXY` | необязательно | прокси для редиректов BestChange |
 | `CF_PROXY` | необязательно | прокси для проверок WAF/CMS |
+| `RESCAN_HOURS` | необязательно, иначе 0 | не повторять WAF или DNS, если своя проверка свежее N часов |
 
 Хост API (`https://bestchange.app`) и лимит HTTP-вызова (270 с) заданы в коде. Пустая необязательная переменная выключает функцию.
 
@@ -25,7 +26,7 @@ python -m scanner
 
 `python -m scanner env` приводит `.env` к этому контракту: сохраняет уже записанные секреты, выкидывает старые имена, дописывает локальный `DATABASE_URL` и `RUN_SECRET`. Значения в консоль не печатает.
 
-`python -m scanner` сам накатывает `sql/schema.sql`, затем выполняет `scan`, `waf` и `dns` до конца списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.
+`python -m scanner` сам накатывает `sql/schema.sql`, затем выполняет `scan`, `waf` и `dns` до конца списка. WAF и DNS идут только по обменникам с `active = 1`. Смена `active` с 1 на 0 пишется в `history_add` на стадии списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.
 
 Локальный Postgres: пользователь, пароль и база `bestchanger`, порт `5432`.
 

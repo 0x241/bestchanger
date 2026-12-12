@@ -6,10 +6,10 @@ import logging
 import httpx
 from urllib.parse import urlparse
 
-from scanner.config import cf_proxy
+from scanner.config import cf_proxy, rescan_hours
 from scanner.wafsig import waf_sig
 from scanner.db import (
-    get_exchangers, update_platform_and_waf, insert_history, insert_history_add,
+    get_active_exchangers, update_platform_and_waf, insert_history, insert_history_add,
     get_existing_platform_and_waf, update_exchanger_headers, update_history,
     get_state, set_state,
 )
@@ -18,16 +18,79 @@ from scanner.tg import notify
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 
-platform_patterns = {
-    "premiumexchanger": re.compile(r"\b(premiumexchanger|premium_session_id|exchanger_premium)\b", re.IGNORECASE),
-    "exchanger-cms": re.compile(r"\bexchanger-cms|/public-api-get-software|exchanger_cms\b", re.IGNORECASE),
+# One hit is enough. Tokens are product names and file paths, not the word "exchange".
+strong_patterns = {
+    "premiumexchanger": re.compile(
+        r"premiumexchanger|premium_session_id|exchanger_premium|premium_script\.js|wp-content/plugins/premiumbox",
+        re.IGNORECASE,
+    ),
+    "exchanger-cms": re.compile(r"exchanger-cms|/public-api-get-software|exchanger_cms", re.IGNORECASE),
+    "boxexchanger": re.compile(r"boxexchanger|/service/api-docs/_nuxt/_CONFIG\.js", re.IGNORECASE),
+    "iexexchanger": re.compile(r"iexexchanger|iEXExchanger initiated", re.IGNORECASE),
+    "richexchanger": re.compile(r"richexchanger", re.IGNORECASE),
+    "moneytop": re.compile(r"\bmoneytop\b", re.IGNORECASE),
+    "exchanger-pro": re.compile(r"exchanger-pro|exchanger_pro", re.IGNORECASE),
+    "niceexchanger": re.compile(r"niceexchanger", re.IGNORECASE),
+    "oneexchanger": re.compile(r"oneexchanger|one-exchanger", re.IGNORECASE),
+    "xchange": re.compile(r"id=[\"']xchange-app[\"']|xchange-script", re.IGNORECASE),
 }
+
+# Two hits of the same engine become "name (probable)".
+weak_patterns = {
+    "premiumexchanger": [
+        re.compile(r"\bpremiumbox\b", re.IGNORECASE),
+        re.compile(r"\bpn_valuts\b", re.IGNORECASE),
+    ],
+    "exchanger-cms": [
+        re.compile(r"id=[\"']exchanger-app[\"']", re.IGNORECASE),
+        re.compile(r"class=[\"'][^\"']*\bexchange-widget\b", re.IGNORECASE),
+    ],
+    "exchanger-pro": [
+        re.compile(r"id=[\"']exchanger-pro[\"']", re.IGNORECASE),
+        re.compile(r"data-platform=[\"']exchanger-pro[\"']", re.IGNORECASE),
+    ],
+    "niceexchanger": [
+        re.compile(r"id=[\"']niceexchanger[\"']", re.IGNORECASE),
+        re.compile(r"data-script=[\"']niceexchanger[\"']", re.IGNORECASE),
+    ],
+    "oneexchanger": [
+        re.compile(r"id=[\"']oneexchanger[\"']", re.IGNORECASE),
+        re.compile(r"data-engine=[\"']oneexchanger[\"']", re.IGNORECASE),
+    ],
+    "xchange": [
+        re.compile(r"id=[\"']xchange-app[\"']", re.IGNORECASE),
+        re.compile(r"class=[\"'][^\"']*\bxchange-app\b", re.IGNORECASE),
+    ],
+    "moneytop": [
+        re.compile(r"money-top\.com", re.IGNORECASE),
+        re.compile(r"\bmt_exchanger\b", re.IGNORECASE),
+    ],
+}
+
+generator_aliases = [
+    ("premiumexchanger", re.compile(r"premium\s*exchanger", re.IGNORECASE)),
+    ("exchanger-cms", re.compile(r"exchanger[\s-]*cms", re.IGNORECASE)),
+    ("boxexchanger", re.compile(r"box\s*exchanger", re.IGNORECASE)),
+    ("iexexchanger", re.compile(r"iex\s*exchanger", re.IGNORECASE)),
+    ("richexchanger", re.compile(r"rich\s*exchanger", re.IGNORECASE)),
+    ("moneytop", re.compile(r"money\s*top", re.IGNORECASE)),
+    ("exchanger-pro", re.compile(r"exchanger\s*pro", re.IGNORECASE)),
+    ("niceexchanger", re.compile(r"nice\s*exchanger", re.IGNORECASE)),
+    ("oneexchanger", re.compile(r"one\s*exchanger", re.IGNORECASE)),
+    ("xchange", re.compile(r"\bxchange\b", re.IGNORECASE)),
+]
 
 api_patterns = {
     "exchanger-cms": ["/public-api-get-software"],
     "boxexchanger": ["/service/api-docs/_nuxt/_CONFIG.js"],
     "iexexchanger": [r"/dist/main\.[a-f0-9]+\.js"],
     "premiumexchanger": ["/premium_script.js"],
+}
+
+version_urls = {
+    "premiumexchanger": "/premium_script.js",
+    "boxexchanger": "/service/api-docs/_nuxt/_CONFIG.js",
+    "exchanger-cms": "/public-api-get-software",
 }
 
 waf_patterns = {name: re.compile(sig, re.IGNORECASE) for name, sig in waf_sig.items()}
@@ -50,11 +113,103 @@ async def is_cloudflare(headers, content):
     return any(re.search(pattern, content, re.IGNORECASE) for pattern in cf_patterns)
 
 
-async def check_platform(headers, content):
-    for platform_name, pattern in platform_patterns.items():
-        if pattern.search(headers) or pattern.search(content):
-            return platform_name, "header/content match"
+def _generator_content(page):
+    match = re.search(
+        r"<meta[^>]+name=[\"']generator[\"'][^>]+content=[\"']([^\"']+)[\"']",
+        page,
+        re.IGNORECASE,
+    )
+    if match:
+        return match.group(1)
+    match = re.search(
+        r"<meta[^>]+content=[\"']([^\"']+)[\"'][^>]+name=[\"']generator[\"']",
+        page,
+        re.IGNORECASE,
+    )
+    return match.group(1) if match else ""
+
+
+def score_platform(headers, content):
+    """Return (name, method). Name may end with ' (probable)'."""
+    blob = f"{headers}\n{content}"
+    generator = _generator_content(content)
+    strong = []
+    for name, pattern in strong_patterns.items():
+        if pattern.search(blob):
+            strong.append(name)
+    for name, pattern in generator_aliases:
+        if generator and pattern.search(generator) and name not in strong:
+            strong.append(name)
+    if strong:
+        return strong[0], "header/content match"
+
+    weak_hits = {}
+    for name, patterns in weak_patterns.items():
+        hits = sum(1 for pattern in patterns if pattern.search(blob))
+        if hits:
+            weak_hits[name] = hits
+    if weak_hits:
+        best = max(weak_hits, key=weak_hits.get)
+        if weak_hits[best] >= 2:
+            return f"{best} (probable)", "weak html match"
     return "Unknown", "no match"
+
+
+def platform_base(name):
+    return name.removesuffix(" (probable)") if name else name
+
+
+def extract_version(platform, content):
+    if not content:
+        return None
+    name = platform_base(platform)
+    found = None
+    if name == "exchanger-cms":
+        found = _cms_version(content)
+    elif name == "boxexchanger":
+        match = re.search(r'APP_VERSION\s*:\s*["\']([^"\']+)["\']', content)
+        found = match.group(1) if match else None
+    elif name == "premiumexchanger":
+        match = re.search(r"/\*\s*version:\s*([0-9][\w.\-]*)\s*\*/", content, re.IGNORECASE)
+        if not match:
+            match = re.search(
+                r"(?:const|var|let)\s+VERSION\s*=\s*[\"']([^\"']+)[\"']",
+                content,
+            )
+        found = match.group(1) if match else None
+    elif name == "iexexchanger":
+        match = re.search(r'version["\']?\s*[:=]\s*["\'](\d+(?:\.\d+)+)["\']', content, re.IGNORECASE)
+        found = match.group(1) if match else None
+    if not found:
+        return None
+    found = found.strip()
+    if not re.fullmatch(r"\d+(?:\.\d+){0,3}[\w.\-]{0,12}", found):
+        return None
+    return found[:50]
+
+
+def _cms_version(content):
+    try:
+        data = json.loads(content)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("version", "software_version", "app_version"):
+        if data.get(key):
+            return str(data[key])
+    result = data.get("result")
+    if isinstance(result, dict):
+        for key in ("version", "software_version"):
+            if result.get(key):
+                return str(result[key])
+    if isinstance(result, list):
+        for item in result:
+            if isinstance(item, str) and re.fullmatch(r"\d+\.\d+(?:\.\d+)*", item.strip()):
+                return item.strip()
+            if isinstance(item, dict) and item.get("version"):
+                return str(item["version"])
+    return None
 
 
 async def check_api_for_platform(client, url, page_content=""):
@@ -70,7 +225,7 @@ async def check_api_for_platform(client, url, page_content=""):
                 if js_response.status_code == 200:
                     js_content = js_response.text
                     if "iEXExchanger initiated" in js_content or "License agreement for the iEXExchanger" in js_content:
-                        return "iexexchanger", f"API match ({match.group()})"
+                        return "iexexchanger", f"API match ({match.group()})", js_content
             except httpx.RequestError as e:
                 logging.warning(f"Ошибка при запросе к API {url}: {e}")
             continue
@@ -86,23 +241,23 @@ async def check_api_for_platform(client, url, page_content=""):
                 if platform == "boxexchanger":
                     match = re.search(r'BASE_URL:"(https?://[^"]+)"', content)
                     if match and clean_url(match.group(1)) == clean_url(url):
-                        return "boxexchanger", f"API match ({endpoint})"
+                        return "boxexchanger", f"API match ({endpoint})", content
 
                 elif platform == "exchanger-cms":
                     try:
                         data = json.loads(content)
                         if isinstance(data, dict) and isinstance(data.get("result"), list) and len(data["result"]) >= 2:
-                            return "exchanger-cms", f"API match ({endpoint})"
+                            return "exchanger-cms", f"API match ({endpoint})", content
                     except json.JSONDecodeError:
                         continue
 
                 elif platform == "premiumexchanger":
                     if "premium_script.js" in content:
-                        return "premiumexchanger", f"API match ({endpoint})"
+                        return "premiumexchanger", f"API match ({endpoint})", content
 
             except httpx.RequestError as e:
                 logging.warning(f"Ошибка при запросе к API {url}: {e}")
-    return "Unknown", "no match"
+    return "Unknown", "no match", None
 
 
 async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
@@ -137,23 +292,61 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
                         waf = waf_name
                         break
 
-                platform, platform_method = await check_platform(str(response.headers), content)
-                if platform == "Unknown":
-                    platform, platform_method = await check_api_for_platform(client, url, content)
+                platform, platform_method = score_platform(str(response.headers), content)
+                version_body = content
+                if platform == "Unknown" or platform.endswith(" (probable)"):
+                    api_name, api_method, api_body = await check_api_for_platform(client, url, content)
+                    if api_name != "Unknown":
+                        platform, platform_method, version_body = api_name, api_method, api_body or content
+                version = extract_version(platform, version_body)
+                if version is None and platform_base(platform) == "iexexchanger":
+                    script = re.search(api_patterns["iexexchanger"][0], content)
+                    if script:
+                        try:
+                            js = await client.get(f"{url.rstrip('/')}{script.group()}")
+                            if js.status_code == 200:
+                                version = extract_version(platform, js.text)
+                        except httpx.RequestError as exc:
+                            logging.warning(f"Ошибка версии {url}: {exc}")
+                version_path = version_urls.get(platform_base(platform))
+                if version is None and version_path and version_body is content:
+                    try:
+                        probed = await client.get(f"{url.rstrip('/')}{version_path}")
+                        if probed.status_code == 200:
+                            version = extract_version(platform, probed.text)
+                    except httpx.RequestError as exc:
+                        logging.warning(f"Ошибка версии {url}: {exc}")
 
-                logging.info(f"✅ {url} → WAF: {waf}, Platform: {platform} (via {platform_method})")
+                logging.info(
+                    f"✅ {url} → WAF: {waf}, Platform: {platform}"
+                    f"{' ' + version if version else ''} (via {platform_method})"
+                )
 
-                existing_platform, existing_waf = await asyncio.to_thread(get_existing_platform_and_waf, id)
+                existing_platform, existing_waf, existing_version = await asyncio.to_thread(
+                    get_existing_platform_and_waf, id
+                )
                 changed_rows = 0
 
-                if existing_platform != platform or existing_waf != waf:
-                    if existing_platform != platform:
-                        await asyncio.to_thread(insert_history_add, scan_id, id, "platform", existing_platform, platform)
-                        changed_rows += 1
-                    if existing_waf != waf:
-                        await asyncio.to_thread(insert_history_add, scan_id, id, "waf_status", existing_waf, waf)
-                        changed_rows += 1
-                    await asyncio.to_thread(update_platform_and_waf, id, platform, waf)
+                if existing_platform != platform:
+                    await asyncio.to_thread(insert_history_add, scan_id, id, "platform", existing_platform, platform)
+                    changed_rows += 1
+                if existing_waf != waf:
+                    await asyncio.to_thread(insert_history_add, scan_id, id, "waf_status", existing_waf, waf)
+                    changed_rows += 1
+                version_to_store = version
+                if not version and existing_platform != platform:
+                    version_to_store = ""
+                if version_to_store is not None and version_to_store != (existing_version or ""):
+                    await asyncio.to_thread(
+                        insert_history_add,
+                        scan_id,
+                        id,
+                        "platform_version",
+                        existing_version,
+                        version_to_store or None,
+                    )
+                    changed_rows += 1
+                await asyncio.to_thread(update_platform_and_waf, id, platform, waf, version_to_store)
 
                 headers_data = {
                     "headers": dict(response.headers),
@@ -182,7 +375,13 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
     timeout = httpx.Timeout(10.0, connect=20.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         while time.time() < deadline:
-            batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
+            batch = await asyncio.to_thread(
+                get_active_exchangers,
+                after_id=last_id,
+                limit=chunk_size,
+                stage="waf",
+                max_age_hours=rescan_hours(),
+            )
             if not batch:
                 completed = True
                 last_id = 0

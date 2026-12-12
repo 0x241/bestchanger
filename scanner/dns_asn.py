@@ -5,10 +5,11 @@ import ipaddress
 import dns.asyncresolver
 from urllib.parse import urlparse
 
+from scanner.config import rescan_hours
 from scanner.db import (
-    get_exchangers, insert_history, insert_history_add, update_history,
+    get_active_exchangers, insert_history, insert_history_add, update_history,
     get_existing_dns_and_asn, insert_dns_record, insert_asn_record,
-    get_state, set_state,
+    get_state, set_state, mark_checked,
 )
 from scanner.tg import notify
 
@@ -93,6 +94,7 @@ async def process_dns_and_asn(exchanger_id, url, scan_id, resolver, deadline):
             if asn not in existing_asns:
                 await asyncio.to_thread(insert_asn_record, exchanger_id, asn)
                 await asyncio.to_thread(insert_history_add, scan_id, exchanger_id, "ASN", ", ".join(existing_asns) if existing_asns else "Not Found", asn)
+    await asyncio.to_thread(mark_checked, exchanger_id, "dns")
     return True
 
 
@@ -106,7 +108,13 @@ async def _run(scan_id, deadline, chunk_size=50):
     completed = False
 
     while time.time() < deadline:
-        batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
+        batch = await asyncio.to_thread(
+            get_active_exchangers,
+            after_id=last_id,
+            limit=chunk_size,
+            stage="dns",
+            max_age_hours=rescan_hours(),
+        )
         if not batch:
             completed = True
             last_id = 0

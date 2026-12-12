@@ -93,6 +93,16 @@ def run_secret():
     return get("RUN_SECRET")
 
 
+def rescan_hours():
+    raw = get("RESCAN_HOURS")
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
 def _format_env(values):
     lines = [
         f"BESTCHANGE_API_KEY={values.get('BESTCHANGE_API_KEY', '')}",
@@ -106,6 +116,8 @@ def _format_env(values):
             lines.append(f"{name}={value}")
         else:
             lines.append(f"# {name}=")
+    hours = values.get("RESCAN_HOURS", "")
+    lines.append(f"RESCAN_HOURS={hours}" if hours else "# RESCAN_HOURS=24")
     lines.append("")
     return "\n".join(lines)
 
@@ -142,6 +154,8 @@ def write_env():
     for name in _OPTIONAL:
         if existing.get(name):
             values[name] = existing[name]
+    if existing.get("RESCAN_HOURS"):
+        values["RESCAN_HOURS"] = existing["RESCAN_HOURS"]
 
     ENV_PATH.write_text(_format_env(values), encoding="utf-8")
     _load_dotenv()

@@ -133,6 +133,9 @@ def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
     )
 
 
+_CHECKED_AT = {"waf": "waf_checked_at", "dns": "dns_checked_at"}
+
+
 def get_exchangers(after_id=0, limit=None):
     sql = "SELECT id, url FROM exchangers WHERE id > %s ORDER BY id"
     params = [after_id]
@@ -142,19 +145,56 @@ def get_exchangers(after_id=0, limit=None):
     return _query(sql, params, fetch="all") or []
 
 
+def get_active_exchangers(after_id=0, limit=None, stage=None, max_age_hours=0):
+    sql = "SELECT id, url FROM exchangers WHERE active = 1 AND id > %s"
+    params = [after_id]
+    column = _CHECKED_AT.get(stage)
+    if column and max_age_hours:
+        sql += f" AND ({column} IS NULL OR {column} < NOW() - make_interval(hours => %s))"
+        params.append(int(max_age_hours))
+    sql += " ORDER BY id"
+    if limit:
+        sql += " LIMIT %s"
+        params.append(limit)
+    return _query(sql, params, fetch="all") or []
+
+
 def get_existing_platform_and_waf(exchanger_id):
     row = _query(
-        "SELECT platform, waf_status FROM exchangers WHERE id = %s",
+        "SELECT platform, waf_status, platform_version FROM exchangers WHERE id = %s",
         (exchanger_id,),
         fetch="one",
     )
-    return row if row else ("Unknown", "Not used")
+    return row if row else ("Unknown", "Not used", None)
 
 
-def update_platform_and_waf(id, platform, waf_status):
+def update_platform_and_waf(id, platform, waf_status, platform_version=None):
+    if platform_version is None:
+        _query(
+            """
+            UPDATE exchangers
+            SET platform = %s, waf_status = %s, waf_checked_at = CURRENT_TIMESTAMP
+            WHERE id = %s
+            """,
+            (platform, waf_status, id),
+        )
+        return
+    stored = platform_version[:50] or None
     _query(
-        "UPDATE exchangers SET platform = %s, waf_status = %s WHERE id = %s",
-        (platform, waf_status, id),
+        """
+        UPDATE exchangers
+        SET platform = %s, waf_status = %s, platform_version = %s, waf_checked_at = CURRENT_TIMESTAMP
+        WHERE id = %s
+        """,
+        (platform, waf_status, stored, id),
+    )
+
+
+def mark_checked(exchanger_id, stage):
+    column = _CHECKED_AT[stage]
+    _query(
+        f"UPDATE exchangers SET {column} = CURRENT_TIMESTAMP WHERE id = %s",
+        (exchanger_id,),
     )
 
 
