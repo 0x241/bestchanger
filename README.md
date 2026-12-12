@@ -1,36 +1,47 @@
-# 🏦 BestChanger
+# BestChanger
 
-На данный момент определяем дополнительно платформы обменников и WAF и прочие метаданные. Использует асинхронную обработку с `httpx` и многопоточность с `concurrent.futures`. Сделано с возможностью пилежки дополнительных модулей.
+Сканер обменников BestChange: список, платформа, WAF, DNS и ASN. Один и тот же пакет `scanner` работает локально и как функция Vercel `api/run.py`. База — Postgres.
 
-## 📦 Установка и запуск
+## Переменные
+
+| Переменная | Кто задаёт | Зачем |
+| --- | --- | --- |
+| `BESTCHANGE_API_KEY` | человек | ключ BestChange |
+| `DATABASE_URL` | человек на Vercel, локально подставляется сама | Postgres. На Vercel — Supabase pooler, transaction mode, порт 6543, `sslmode=require` |
+| `RUN_SECRET` | генерируется | Bearer-секрет для `GET /api/run` |
+| `TELEGRAM_BOT_TOKEN`, `CHAT_ID` | необязательно, оба сразу | уведомления |
+| `PROXY` | необязательно | прокси для редиректов BestChange |
+| `CF_PROXY` | необязательно | прокси для проверок WAF/CMS |
+
+Хост API (`https://bestchange.app`) и лимит HTTP-вызова (270 с) заданы в коде. Пустая необязательная переменная выключает функцию.
+
+## Локально
 
 ```bash
-git clone https://github.com/your-repo.git
-
-cd your-repo
-
-.env заполнить
-
-docker-compose up -d
+python -m scanner env
+docker compose up -d
+python -m scanner
 ```
 
-## 🚀 Запуск на Vercel (Hobby) + Supabase
+`python -m scanner env` приводит `.env` к этому контракту: сохраняет уже записанные секреты, выкидывает старые имена, дописывает локальный `DATABASE_URL` и `RUN_SECRET`. Значения в консоль не печатает.
 
-Вариант для serverless: один эндпоинт `api/run.py` (Python runtime, `maxDuration: 300`), пишет в Postgres от Supabase. Весь пайплайн укладывается в 5 минут за счёт time-budget (270 с) и resume — прогресс хранится в таблице `scan_state`, следующий вызов продолжает с места остановки.
+`python -m scanner` сам накатывает `sql/schema.sql`, затем выполняет `scan`, `waf` и `dns` до конца списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.
 
-1. В Supabase (SQL Editor) выполнить `init_pg.sql`.
-2. В Vercel → Project → Settings → Environment Variables задать:
-   - `DATABASE_URL` — connection string Supabase **pooler, transaction mode, порт 6543** (`sslmode=require`; для serverless обязателен transaction mode, session mode — порт 5432)
-   - `API_URL` или `BESTCHANGE_API_KEY` — **обязательно для `stage=scan`/`stage=all`**. Если задан ключ, список берётся с `{BESTCHANGE_API_HOST}/v2/{key}/changers/ru` (хост по умолчанию `https://bestchange.app`)
-   - `TELEGRAM_BOT_TOKEN`, `CHAT_ID`, `PROXY`, `CF_PROXY` (опционально)
-   - `RUN_SECRET` — **обязательно**: секрет для авторизации вызовов (без него эндпоинт отклоняет все запросы с 401)
-   - `TIME_BUDGET` (опционально, по умолчанию 270)
-3. Деплой: `vercel --prod` (или привязка репозитория в Vercel).
-4. Запуск вручную:
+Локальный Postgres: пользователь, пароль и база `bestchanger`, порт `5432`.
+
+Образ в `Dockerfile` собирает тот же код. Запуск: передать `--env-file .env` и `DATABASE_URL` с хостом базы, видимым из контейнера.
+
+## Vercel
+
+В Project → Settings → Environment Variables задать `DATABASE_URL`, `BESTCHANGE_API_KEY` и `RUN_SECRET` (скопировать из локального `.env` или сгенерировать ещё раз через `python -m scanner env`). Необязательные переменные — по желанию.
+
+Схему накатить один раз: `python -m scanner migrate` с Supabase URL в `.env`, либо выполнить `sql/schema.sql` в SQL Editor.
+
+Деплой: `vercel --prod` или привязка репозитория. Ручка `api/run.py`, `maxDuration` 300.
 
 ```bash
 curl -H "Authorization: Bearer $RUN_SECRET" \
-  "https://<app>.vercel.app/api/run?stage=all"   # all | scan | waf | dns
+  "https://<app>.vercel.app/api/run?stage=all"
 ```
 
-Запуск по расписанию — внешним триггером (Vercel Cron на Hobby только 1 раз в день), например GitHub Actions или cron-job.org с тем же curl. ASN определяется через Team Cymru DNS (`origin.asn.cymru.com`), отдельная база GeoLite2 не нужна.
+`stage`: `all`, `scan`, `waf`, `dns`. Прогресс пишется в `scan_state`, следующий вызов продолжает с места остановки. На Hobby cron Vercel доступен раз в день, поэтому расписание удобнее внешним триггером с тем же curl. ASN определяется через Team Cymru DNS, отдельная база GeoIP не нужна.

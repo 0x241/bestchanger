@@ -1,13 +1,10 @@
-import os
-import sys
 import time
 import logging
 import concurrent.futures
 import requests
 from urllib.parse import urljoin
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
+from scanner.config import changers_url, proxy
 from scanner.db import (
     insert_history, update_history, get_existing_exchanger, update_exchanger,
     insert_exchanger, get_existing_rating, update_rating, insert_rating,
@@ -15,20 +12,7 @@ from scanner.db import (
 )
 from scanner.tg import notify
 
-PROXY = os.getenv("PROXY")
-
 EXCLUDED_IDS = {496, 500, 508, 492, 497, 498, 499, 501, 503, 504, 512, 515, 510}
-
-
-def changers_url():
-    explicit = os.getenv("API_URL")
-    if explicit:
-        return explicit
-    key = os.getenv("BESTCHANGE_API_KEY")
-    if not key:
-        raise RuntimeError("Set API_URL or BESTCHANGE_API_KEY")
-    host = (os.getenv("BESTCHANGE_API_HOST") or "https://bestchange.app").rstrip("/")
-    return f"{host}/v2/{key}/changers/ru"
 
 
 def fetch_data():
@@ -56,8 +40,9 @@ def get_real_url(url, deadline):
         return None
     try:
         session = requests.Session()
-        if PROXY:
-            session.proxies = {"http": PROXY, "https": PROXY}
+        outbound = proxy()
+        if outbound:
+            session.proxies = {"http": outbound, "https": outbound}
         response = session.head(url, allow_redirects=False, timeout=5)
         # Some redirects answer only to GET (405/200 without Location).
         if not response.headers.get("Location") and response.status_code in (200, 405):

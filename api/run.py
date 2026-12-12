@@ -1,5 +1,3 @@
-import os
-import sys
 import time
 import json
 import hmac
@@ -7,32 +5,16 @@ import traceback
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-RUN_SECRET = os.getenv("RUN_SECRET")
-TIME_BUDGET = int(os.getenv("TIME_BUDGET", "270"))
-STAGES = ("scan", "waf", "dns", "all")
-
-
-def run_stages(stage, deadline):
-    results = {}
-    if stage in ("scan", "all"):
-        from scanner import scan
-        results["scan"] = scan.run(deadline)
-    if stage in ("waf", "all") and time.time() < deadline:
-        from scanner import waf_cms
-        results["waf"] = waf_cms.run_sync(deadline)
-    if stage in ("dns", "all") and time.time() < deadline:
-        from scanner import dns_asn
-        results["dns"] = dns_asn.run_sync(deadline)
-    return results
+from scanner.config import TIME_BUDGET, run_secret
+from scanner.pipeline import STAGES, run_stages
 
 
 class handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        secret = run_secret()
         provided = (self.headers.get("Authorization") or "").encode("utf-8", "surrogateescape")
-        expected = ("Bearer " + RUN_SECRET).encode() if RUN_SECRET else b""
-        if not RUN_SECRET or not hmac.compare_digest(expected, provided):
+        expected = ("Bearer " + secret).encode() if secret else b""
+        if not secret or not hmac.compare_digest(expected, provided):
             return self._respond(401, {"ok": False, "error": "unauthorized"})
 
         stage = parse_qs(urlparse(self.path).query).get("stage", ["all"])[0]

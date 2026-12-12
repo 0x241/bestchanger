@@ -1,8 +1,12 @@
 .git
 .env
-python_app/
+.env.*
+!.env.example
+docker-compose.yml
 docker-compose.yaml
-init.sql
+Dockerfile
 .dockerignore
 .gitattributes
 LICENSE
+__pycache__/
+*.pyc

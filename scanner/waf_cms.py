@@ -1,5 +1,3 @@
-import os
-import sys
 import time
 import re
 import json
@@ -8,8 +6,7 @@ import logging
 import httpx
 from urllib.parse import urlparse
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
+from scanner.config import cf_proxy
 from scanner.wafsig import waf_sig
 from scanner.db import (
     get_exchangers, update_platform_and_waf, insert_history, insert_history_add,
@@ -17,8 +14,6 @@ from scanner.db import (
     get_state, set_state,
 )
 from scanner.tg import notify
-
-CF_PROXY = os.getenv("CF_PROXY")
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -130,8 +125,9 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
 
                 if await is_cloudflare(response.headers, content):
                     logging.info(f"🔒 Cloudflare-заглушка на {url}")
-                    if CF_PROXY:
-                        proxy_url = f"{CF_PROXY}/{domain}"
+                    proxy_base = cf_proxy()
+                    if proxy_base:
+                        proxy_url = f"{proxy_base}/{domain}"
                         response = await client.get(proxy_url)
                         content = response.text
 
@@ -169,8 +165,8 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
 
             except httpx.TimeoutException as e:
                 logging.warning(f"⚠️ Таймаут {url}: {e} (попытка {attempt + 1}/{retries})")
-            except httpx.RequestError as e:
-                logging.warning(f"⚠️ Ошибка {url}: {e} (попытка {attempt + 1}/{retries})")
+            except Exception as e:
+                logging.warning(f"⚠️ Ошибка {url}: {type(e).__name__}: {e} (попытка {attempt + 1}/{retries})")
 
     return "fail", 0
 
@@ -184,7 +180,7 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
 
     completed = False
     timeout = httpx.Timeout(10.0, connect=20.0)
-    async with httpx.AsyncClient(http2=True, timeout=timeout) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         while time.time() < deadline:
             batch = await asyncio.to_thread(get_exchangers, after_id=last_id, limit=chunk_size)
             if not batch:
@@ -193,9 +189,14 @@ async def _run(scan_id, deadline, chunk_size=50, concurrency=30):
                 await asyncio.to_thread(set_state, "waf", 0)
                 break
             tasks = [fetch_url(client, sem, id, url, scan_id, deadline) for id, url in batch]
-            results = await asyncio.gather(*tasks)
+            results = await asyncio.gather(*tasks, return_exceptions=True)
             confirmed = 0
-            for (row_id, _), (status, changed) in zip(batch, results):
+            for (row_id, _), outcome in zip(batch, results):
+                if isinstance(outcome, BaseException):
+                    logging.warning(f"Обменник {row_id} пропущен: {type(outcome).__name__}: {outcome}")
+                    status, changed = "fail", 0
+                else:
+                    status, changed = outcome
                 if status == "defer":
                     break
                 # A dead site must not freeze every exchanger after it.

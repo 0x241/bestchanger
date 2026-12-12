@@ -1,28 +1,16 @@
-# Python bytecode
 __pycache__/
 *.pyc
 *.pyo
-
-# Virtual environments
 env/
 venv/
 .venv/
-
-# Секретные файлы
 .env
-*.env
-
-# Логи
+.env.*
+!.env.example
 *.log
-
-# Прочее
 *.sqlite3
 *.db
-
-# IDE
 .idea/
 .vscode/
-
-# Tests
-*.pyc
-
+.git
+.vercel

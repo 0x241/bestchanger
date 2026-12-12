@@ -1,10 +1,9 @@
-import os
 import json
 import datetime
 import threading
 import psycopg2
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+from scanner.config import database_url
 
 _conn = None
 _lock = threading.Lock()
@@ -13,9 +12,7 @@ _lock = threading.Lock()
 def get_conn():
     global _conn
     if _conn is None or _conn.closed:
-        if not DATABASE_URL:
-            raise RuntimeError("DATABASE_URL is not set")
-        _conn = psycopg2.connect(DATABASE_URL, connect_timeout=10)
+        _conn = psycopg2.connect(database_url(), connect_timeout=10)
     return _conn
 
 

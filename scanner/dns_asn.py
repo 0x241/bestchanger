@@ -1,13 +1,9 @@
-import os
-import sys
 import time
 import asyncio
 import logging
 import ipaddress
 import dns.asyncresolver
 from urllib.parse import urlparse
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scanner.db import (
     get_exchangers, insert_history, insert_history_add, update_history,
