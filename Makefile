@@ -26,7 +26,7 @@ Bestchanger
 Usage: make <target>
 
 Setup
-  venv           Create .venv and install requirements-dev.txt
+  venv           Create .venv and install requirements-dev.txt (Python 3.11+)
   install        Install requirements-dev.txt into the selected Python
   env            Write .env (keep secrets, fill empty DATABASE_URL and RUN_SECRET)
 
@@ -60,10 +60,12 @@ help:
 	@$(HELP_DONE)
 
 venv:
+	$(SYS_PYTHON) -c "import sys; raise SystemExit('Python 3.11 or newer is required' if sys.version_info < (3, 11) else 0)"
 	$(SYS_PYTHON) -m venv .venv
 	$(VENV_PYTHON) -m pip install -r requirements-dev.txt
 
 install:
+	$(PYTHON) -c "import sys; raise SystemExit('Python 3.11 or newer is required' if sys.version_info < (3, 11) else 0)"
 	$(PYTHON) -m pip install -r requirements-dev.txt
 
 env:

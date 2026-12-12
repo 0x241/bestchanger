@@ -315,7 +315,7 @@ async def fetch_url(client, sem, id, url, scan_id, deadline, retries=2):
                         proxy_url = f"{proxy_base}/{domain}"
                         response = await _get(client, proxy_url, deadline)
                         content = response.text
-                        headers = header_blob(response)
+                        headers = f"{headers}\n{header_blob(response)}"
                         challenged = await is_cloudflare(headers, content)
 
                 waf = "Not used"

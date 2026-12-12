@@ -18,6 +18,8 @@ docker compose up -d --wait
 python -m scanner
 ```
 
+Нужен Python 3.11 или новее: на этом держится `dnspython` 2.9 и образ `python:3.12`.
+
 `python -m scanner env` приводит `.env` к контракту ниже: уже записанные секреты оставляет, старые имена выкидывает, пустые `DATABASE_URL` и `RUN_SECRET` заполняет сам. Значения в консоль не печатает.
 
 `python -m scanner` сам накатывает `sql/schema.sql`, потом гоняет `scan`, `waf` и `dns` до конца списка. WAF и DNS смотрят только обменники с `active = 1`. Смена `active` с 1 на 0 попадает в `history_add` на стадии списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.

@@ -1,3 +1,4 @@
+import logging
 import secrets
 import time
 
@@ -31,4 +32,7 @@ def run_stages(stage, deadline):
             results["dns"] = dns_asn.run_sync(deadline)
         return results
     finally:
-        release_run(token)
+        try:
+            release_run(token)
+        except Exception:
+            logging.exception("run lease release failed")
