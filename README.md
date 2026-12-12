@@ -1,8 +1,32 @@
-# BestChanger
+# 🏦 BestChanger
 
-Сканер обменников BestChange: список, платформа, WAF, DNS и ASN. Один и тот же пакет `scanner` работает локально и как функция Vercel `api/run.py`. База — Postgres.
+Сканер обменников BestChange: список, платформа и её версия, WAF, DNS и ASN. Один пакет `scanner` работает локально и как функция Vercel `api/run.py`, база — Postgres. Список снимаем через `requests` и пул `concurrent.futures`, WAF и CMS — асинхронно через `httpx`, DNS и ASN — через `dnspython`. Стадии отдельные, новые модули пилятся рядом с `scan`, `waf` и `dns`.
 
-## Переменные
+## 📦 Установка и запуск
+
+```bash
+git clone https://github.com/h4r7w3l1/bestchanger.git
+
+cd bestchanger
+
+pip install -r requirements.txt
+
+python -m scanner env
+
+docker compose up -d
+
+python -m scanner
+```
+
+`python -m scanner env` приводит `.env` к контракту ниже: уже записанные секреты оставляет, старые имена выкидывает, пустые `DATABASE_URL` и `RUN_SECRET` заполняет сам. Значения в консоль не печатает.
+
+`python -m scanner` сам накатывает `sql/schema.sql`, потом гоняет `scan`, `waf` и `dns` до конца списка. WAF и DNS смотрят только обменники с `active = 1`. Смена `active` с 1 на 0 попадает в `history_add` на стадии списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.
+
+Локальный Postgres: пользователь, пароль и база `bestchanger`, порт `5432`.
+
+Образ в `Dockerfile` собирает тот же код. Запуск: передать `--env-file .env` и `DATABASE_URL` с хостом базы, видимым из контейнера.
+
+## 🔑 Переменные
 
 | Переменная | Кто задаёт | Зачем |
 | --- | --- | --- |
@@ -16,23 +40,15 @@
 
 Хост API (`https://bestchange.app`) и лимит HTTP-вызова (270 с) заданы в коде. Пустая необязательная переменная выключает функцию.
 
-## Локально
+## 🧩 Модули
 
-```bash
-python -m scanner env
-docker compose up -d
-python -m scanner
-```
+- **scan** — список с BestChange, реальный URL по редиректу, резерв, рейтинг и отзывы. Фиксированный набор бирж по id пропускаем.
+- **waf** — WAF по сигнатурам и платформа: premiumexchanger, exchanger-cms, boxexchanger, iexexchanger, richexchanger, moneytop, exchanger-pro, niceexchanger, oneexchanger, xchange. Уверенное совпадение пишет имя, два слабых — `name (probable)`. Версия, где её удалось снять, ложится в `platform_version`.
+- **dns** — записи домена и ASN через Team Cymru DNS. Отдельная база GeoIP не нужна.
 
-`python -m scanner env` приводит `.env` к этому контракту: сохраняет уже записанные секреты, выкидывает старые имена, дописывает локальный `DATABASE_URL` и `RUN_SECRET`. Значения в консоль не печатает.
+Прогресс стадий лежит в `scan_state`. Следующий запуск продолжает с места остановки.
 
-`python -m scanner` сам накатывает `sql/schema.sql`, затем выполняет `scan`, `waf` и `dns` до конца списка. WAF и DNS идут только по обменникам с `active = 1`. Смена `active` с 1 на 0 пишется в `history_add` на стадии списка. Одна стадия: `python -m scanner scan`. Только схема: `python -m scanner migrate`. Та же команда migrate накатывает схему на Supabase, если в `.env` лежит его `DATABASE_URL`.
-
-Локальный Postgres: пользователь, пароль и база `bestchanger`, порт `5432`.
-
-Образ в `Dockerfile` собирает тот же код. Запуск: передать `--env-file .env` и `DATABASE_URL` с хостом базы, видимым из контейнера.
-
-## Vercel
+## ☁️ Vercel
 
 В Project → Settings → Environment Variables задать `DATABASE_URL`, `BESTCHANGE_API_KEY` и `RUN_SECRET` (скопировать из локального `.env` или сгенерировать ещё раз через `python -m scanner env`). Необязательные переменные — по желанию.
 
@@ -45,4 +61,4 @@ curl -H "Authorization: Bearer $RUN_SECRET" \
   "https://<app>.vercel.app/api/run?stage=all"
 ```
 
-`stage`: `all`, `scan`, `waf`, `dns`. Прогресс пишется в `scan_state`, следующий вызов продолжает с места остановки. На Hobby cron Vercel доступен раз в день, поэтому расписание удобнее внешним триггером с тем же curl. ASN определяется через Team Cymru DNS, отдельная база GeoIP не нужна.
+`stage`: `all`, `scan`, `waf`, `dns`. На Hobby cron Vercel доступен раз в день, поэтому расписание удобнее внешним триггером с тем же curl.
