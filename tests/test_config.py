@@ -1,5 +1,3 @@
-import os
-
 import pytest
 
 from scanner import config
@@ -34,6 +32,8 @@ def test_changers_url_uses_key(monkeypatch):
 
 
 def test_write_env_fills_secret_without_touching_repo_env(tmp_path, monkeypatch):
+    for name in ("BESTCHANGE_API_KEY", "DATABASE_URL", "RUN_SECRET"):
+        monkeypatch.delenv(name, raising=False)
     env_path = tmp_path / ".env"
     env_path.write_text('BESTCHANGE_API_KEY="test-key"\nDB_HOST=old\n', encoding="utf-8")
     monkeypatch.setattr(config, "ENV_PATH", env_path)
@@ -47,4 +47,3 @@ def test_write_env_fills_secret_without_touching_repo_env(tmp_path, monkeypatch)
     assert "RUN_SECRET=" in text
     secret = [line for line in text.splitlines() if line.startswith("RUN_SECRET=")][0]
     assert len(secret.split("=", 1)[1]) >= 32
-    os.environ.pop("RUN_SECRET", None)

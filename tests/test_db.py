@@ -1,3 +1,5 @@
+from urllib.parse import urlparse
+
 import pytest
 
 from scanner.config import database_url
@@ -20,8 +22,17 @@ INACTIVE = 910002
 
 
 def _local_database():
-    url = database_url()
-    return "127.0.0.1" in url or "localhost" in url
+    host = urlparse(database_url()).hostname
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def test_localhost_inside_the_password_is_not_a_local_database(monkeypatch):
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://user:localhost@db.example:5432/bestchanger",
+    )
+    monkeypatch.delenv("VERCEL", raising=False)
+    assert _local_database() is False
 
 
 pytestmark = pytest.mark.skipif(
