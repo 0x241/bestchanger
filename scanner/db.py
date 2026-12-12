@@ -136,15 +136,6 @@ def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
     )
 
 
-def count_history_changes(scan_id):
-    row = _query(
-        "SELECT COUNT(*) FROM history_add WHERE scan_id = %s",
-        (scan_id,),
-        fetch="one",
-    )
-    return row[0] if row else 0
-
-
 def get_exchangers(after_id=0, limit=None):
     sql = "SELECT id, url FROM exchangers WHERE id > %s ORDER BY id"
     params = [after_id]

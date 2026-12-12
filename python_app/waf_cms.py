@@ -4,7 +4,6 @@ import time
 import re
 import logging
 import asyncio
-import sys
 import os
 from telegram import Bot
 from wafsig import *

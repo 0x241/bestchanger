@@ -2,6 +2,9 @@ import mysql.connector
 import os
 import datetime
 import json
+import logging
+
+logger = logging.getLogger(__name__)
 
 DB_HOST = os.getenv("DB_HOST")
 DB_USER = os.getenv("DB_USER")
@@ -145,18 +148,6 @@ def insert_history_add(scan_id, exchanger_id, field, old_value, new_value):
             conn.commit()
     except mysql.connector.Error as err:
         print(f"Error: {err}")
-
-# Функция для подсчета количества изменений в истории
-def count_history_changes(scan_id):
-    try:
-        with get_db_connection() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT COUNT(*) FROM history_add WHERE scan_id = %s", (scan_id,))
-            total_changes = cursor.fetchone()[0]
-        return total_changes
-    except mysql.connector.Error as err:
-        print(f"Error: {err}")
-        return 0
 
 # Функция для получения всех обменников в базе
 def get_exchangers():

@@ -1,10 +1,7 @@
-import httpx
-import json
 import time
 import logging
 import asyncio
 import dns.asyncresolver
-import sys
 import os
 import geoip2.database
 import requests
@@ -17,9 +14,6 @@ from db_queries import (
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
-
-# Установить уровень логирования для httpx на WARNING (для запросов)
-logging.getLogger("httpx").setLevel(logging.WARNING)
 
 # Настройка логирования
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
