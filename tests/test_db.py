@@ -76,6 +76,7 @@ def test_active_filter_and_version(rows):
 
 def test_history_add_keeps_null_and_touches_exchanger(rows):
     scan_id = insert_history("test")
+    before = _query("SELECT last_updated FROM exchangers WHERE id = %s", (ACTIVE,), fetch="one")[0]
     try:
         insert_history_add(scan_id, ACTIVE, "platform_version", None, None)
         old, new = _query(
@@ -84,8 +85,8 @@ def test_history_add_keeps_null_and_touches_exchanger(rows):
             fetch="one",
         )
         assert old is None and new is None
-        updated = _query("SELECT last_updated FROM exchangers WHERE id = %s", (ACTIVE,), fetch="one")
-        assert updated[0] is not None
+        updated = _query("SELECT last_updated FROM exchangers WHERE id = %s", (ACTIVE,), fetch="one")[0]
+        assert updated > before
     finally:
         _query("DELETE FROM history_add WHERE scan_id = %s", (scan_id,))
         _query("DELETE FROM history WHERE id = %s", (scan_id,))
