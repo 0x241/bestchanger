@@ -36,7 +36,7 @@ Local
   logs           Follow Postgres logs
   local          Start Postgres, write .env, then run the full scanner
   image          Build the bestchanger image
-  docker-run     Build the image and run it with --env-file .env
+  docker-run     Build the image and run it on the database container network
 
 Scanner
   migrate        Apply sql/schema.sql to DATABASE_URL
@@ -93,7 +93,10 @@ dns:
 run:
 	$(PYTHON) -m scanner
 
-local: up env run
+local:
+	$(MAKE) up
+	$(MAKE) env
+	$(MAKE) run
 
 test:
 	$(PYTHON) -m pytest
@@ -101,8 +104,8 @@ test:
 image:
 	docker build -t bestchanger .
 
-docker-run: image
-	docker run --rm --env-file .env bestchanger
+docker-run: image up
+	docker run --rm --env-file .env --network container:$(shell docker compose ps -q db) bestchanger
 
 vercel:
 	vercel
